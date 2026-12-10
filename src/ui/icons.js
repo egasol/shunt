@@ -34,11 +34,12 @@ export function locoIcon() {
   g.fillStyle = '#2f3134'; g.fillRect(6, 36, 76, 5);
   g.fillStyle = '#1b1b1b';
   for (const x of [16, 28, 60, 72]) { g.beginPath(); g.arc(x, 43, 5, 0, Math.PI * 2); g.fill(); }
-  g.fillStyle = '#d9442f';
-  round(g, 8, 6, 26, 30, 3); g.fill();
-  round(g, 32, 16, 48, 20, 3); g.fill();
-  g.fillStyle = '#1d2b38'; g.fillRect(12, 10, 18, 9);
-  g.fillStyle = '#f5c518'; g.fillRect(74, 18, 6, 16);
+  // matches the Kenney diesel: orange body, grey cab roof
+  g.fillStyle = '#f2a33a';
+  round(g, 8, 18, 72, 18, 3); g.fill();
+  g.fillStyle = '#6c7079';
+  round(g, 22, 6, 44, 14, 4); g.fill();
+  g.fillStyle = '#9fc3d8'; g.fillRect(52, 9, 10, 8);
   const url = c.toDataURL();
   cache.set('loco', url);
   return url;

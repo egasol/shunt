@@ -5,8 +5,9 @@ import { Terrain } from './world/terrain.js';
 import { buildTrackMeshes, buildStructures, buildSwitchMarkers } from './track/visuals.js';
 import { buildVegetation, buildYardScenery, buildClouds, buildWater, buildSky } from './world/scenery.js';
 import { TrainSystem } from './vehicles/train.js';
-import { CARGO_TYPES, CARGO_COLORS, CARGO_NAMES } from './vehicles/models.js';
+import { CARGO_TYPES, CARGO_COLORS, CARGO_NAMES, wagonLength } from './vehicles/models.js';
 import { Audio } from './audio.js';
+import { loadAssets } from './assets.js';
 import { cargoIcon, locoIcon, ICONS, drawSwitchIcon } from './ui/icons.js';
 import { Haptics, ImpactStyle, NotificationType } from '@capacitor/haptics';
 
@@ -126,7 +127,7 @@ function buildGame(N, seed) {
   // Make sure the initial placement isn't trivially the target
   const sidings = rng.shuffle(layout.sidings.map((seg) => {
     const deadEnd = layout.net.ends.has(seg.id * 2 + 1) ? 0 : 1;
-    return { seg, deadEnd, cap: Math.floor((seg.length - 30) / 9.3), list: [] };
+    return { seg, deadEnd, cap: Math.floor((seg.length - 30) / (wagonLength() + 0.1)), list: [] };
   }).filter((s) => s.cap > 0));
   const used = Math.min(sidings.length - 1, Math.max(2, Math.ceil(N / 2.2)));
   const pool = rng.shuffle([...cargos]);
@@ -370,13 +371,13 @@ function newGame() {
     return;
   }
   $('loading').classList.remove('hidden');
-  setTimeout(() => {
+  assetsReady.then(() => setTimeout(() => {
     buildGame(difficulty, (Math.random() * 1e9) | 0);
     $('loading').classList.add('hidden');
     $('hud').classList.remove('hidden');
     started = true; paused = false;
     hint();
-  }, 40);
+  }, 40));
 }
 $('btnPlay').addEventListener('click', newGame);
 $('btnAgain').addEventListener('click', newGame);
@@ -615,7 +616,10 @@ function frame(now) {
 
 // boot: build a world behind the menu
 const params = new URLSearchParams(location.search);
-buildGame(difficulty, Number(params.get('seed')) || ((Math.random() * 1e9) | 0));
-if (params.has('play')) newGame();
+const assetsReady = loadAssets().catch((e) => console.warn('[assets]', e));
+assetsReady.then(() => {
+  buildGame(difficulty, Number(params.get('seed')) || ((Math.random() * 1e9) | 0));
+  if (params.has('play')) newGame();
+});
 requestAnimationFrame(frame);
 window.__shunt = { get G() { return G; }, setLever, toggleSwitch, cam };

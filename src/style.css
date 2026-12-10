@@ -72,6 +72,7 @@ details { text-align: left; margin-top: 12px; font-size: 14px; }
 summary { cursor: pointer; font-weight: 700; text-align: center; }
 details li { margin: 4px 0; }
 .credits { font-size: 11px; opacity: .55; margin: 12px 0 0; }
+.credits a { color: inherit; }
 #stars { font-size: 44px; color: #f5c518; letter-spacing: 6px; text-shadow: 0 2px 0 #c99a00; }
 #stars .off { color: #d5dbe1; text-shadow: none; }
 #loading { flex-direction: column; color: #fff; font-weight: 700; }

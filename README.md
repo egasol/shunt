@@ -17,6 +17,14 @@ npm install
 npm run dev        # play in a browser (add ?seed=123 for a fixed layout)
 npm run android    # build + sync into android/, then open in Android Studio
 ```
-Stack: three.js + Vite, wrapped with Capacitor. All models are built procedurally in code (`src/vehicles/models.js`, `src/world/scenery.js`).
+Stack: three.js + Vite, wrapped with Capacitor. Models are Kenney GLB files in `public/models/`, loaded and baked to vertex colours by `src/assets.js`; wagons are repainted per cargo colour in `src/vehicles/models.js`. The old procedural models stay in code as a fallback if a model fails to load.
+
+## Credits
+3D models by [Kenney](https://kenney.nl), released under CC0:
+- [Train Kit](https://kenney.nl/assets/train-kit): locomotive and wagons
+- [Nature Kit](https://kenney.nl/assets/nature-kit): trees, bushes, rocks, flowers
+- [City Kit (Suburban)](https://kenney.nl/assets/city-kit-suburban): village houses
+
+Each kit's licence is in its folder under `public/models/`.
 
 The APK is signed with `android/app/sideload.keystore`, a key only meant for sideloading. Don't use it for a store release.
