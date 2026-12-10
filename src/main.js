@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Rng, clamp } from './rng.js';
+import { Rng, clamp, store } from './rng.js';
 import { generateLayout } from './track/layout.js';
 import { Terrain } from './world/terrain.js';
 import { buildTrackMeshes, buildStructures, buildSwitchMarkers } from './track/visuals.js';
@@ -60,7 +60,7 @@ const haptic = (kind = 'light') => {
 
 // ---------------- game state ----------------
 let G = null;
-let difficulty = Number(localStorage.getItem('shunt.n') || 6);
+let difficulty = Number(store.get('shunt.n') || 6);
 let throttle = 0;
 let paused = true;
 let started = false;
@@ -346,7 +346,7 @@ document.querySelectorAll('.diff button').forEach((b) => {
   if (Number(b.dataset.n) === difficulty) document.querySelectorAll('.diff button').forEach((x) => x.classList.toggle('sel', x === b));
   b.addEventListener('click', () => {
     difficulty = Number(b.dataset.n);
-    localStorage.setItem('shunt.n', difficulty);
+    store.set('shunt.n', difficulty);
     document.querySelectorAll('.diff button').forEach((x) => x.classList.toggle('sel', x === b));
   });
 });
@@ -384,8 +384,8 @@ $('btnResume').addEventListener('click', () => { closeOverlays(); paused = false
 $('btnLook').addEventListener('click', () => { closeOverlays(); paused = false; });
 
 function hint() {
-  if (localStorage.getItem('shunt.hinted')) return;
-  localStorage.setItem('shunt.hinted', '1');
+  if (store.get('shunt.hinted')) return;
+  store.set('shunt.hinted', '1');
   setTimeout(() => toast('Push the lever up to drive'), 600);
   setTimeout(() => toast('Tap the switch button to pick a route'), 4200);
 }

@@ -1,8 +1,9 @@
+import { store } from './rng.js';
 // Tiny synthesized sound engine (no audio files needed).
 export class Audio {
   constructor() {
     this.ctx = null;
-    this.enabled = localStorage.getItem('shunt.sound') !== 'off';
+    this.enabled = store.get('shunt.sound') !== 'off';
     this.clackT = 0;
   }
 
@@ -42,7 +43,7 @@ export class Audio {
 
   setEnabled(on) {
     this.enabled = on;
-    localStorage.setItem('shunt.sound', on ? 'on' : 'off');
+    store.set('shunt.sound', on ? 'on' : 'off');
     if (this.master) this.master.gain.setTargetAtTime(on ? 0.8 : 0, this.ctx.currentTime, 0.05);
   }
 
