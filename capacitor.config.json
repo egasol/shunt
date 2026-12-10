@@ -1,0 +1,6 @@
+{
+  "appId": "io.github.egasol.shunt",
+  "appName": "Shunt",
+  "webDir": "dist",
+  "android": { "backgroundColor": "#9fd3e8" }
+}

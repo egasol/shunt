@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#5aa9e6" />
+    <title>Shunt</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+
+    <div id="hud" class="hidden">
+      <div id="goal" class="panel">
+        <div class="row"><span class="label">Build</span><div id="target" class="strip"></div></div>
+        <div class="row"><span class="label">Train</span><div id="current" class="strip"></div></div>
+        <div id="goalnote"></div>
+      </div>
+
+      <div id="topright">
+        <div id="timer" class="pill">0:00</div>
+        <button id="btnView" class="icon" aria-label="Toggle view"></button>
+        <button id="btnSound" class="icon" aria-label="Sound"></button>
+        <button id="btnMenu" class="icon" aria-label="Menu"></button>
+      </div>
+
+      <div id="leftpad">
+        <button id="btnHorn" class="round small" aria-label="Horn"></button>
+        <button id="btnSwitch" class="round big" aria-label="Next switch">
+          <canvas id="swIcon" width="120" height="120"></canvas>
+          <span id="swDist"></span>
+        </button>
+      </div>
+
+      <div id="throttle">
+        <div id="speed"><b>0</b><small>km/h</small></div>
+        <div id="lever">
+          <span class="mark fwd">FWD</span>
+          <span class="mark stop">STOP</span>
+          <span class="mark rev">REV</span>
+          <div id="leverFill"></div>
+          <div id="handle"></div>
+        </div>
+      </div>
+
+      <div id="chips"></div>
+      <div id="toast"></div>
+    </div>
+
+    <div id="menu" class="overlay">
+      <div class="card">
+        <h1>SHUNT</h1>
+        <p class="tag">Build the train. Mind the order.</p>
+        <div class="diff">
+          <button data-n="4">Easy<small>4 wagons</small></button>
+          <button data-n="6" class="sel">Normal<small>6 wagons</small></button>
+          <button data-n="8">Hard<small>8 wagons</small></button>
+        </div>
+        <button id="btnPlay" class="primary">New layout</button>
+        <button id="btnResume" class="secondary hidden">Resume</button>
+        <details>
+          <summary>How to play</summary>
+          <ul>
+            <li>Drag the <b>lever</b> on the right: up drives forward, down reverses. Centre stops.</li>
+            <li>Tap the <b>switch button</b> (bottom left) to flip the next switch ahead, or tap any <b>switch sign</b> in the world. Yellow arrows show the route.</li>
+            <li>Roll gently into wagons to <b>couple</b> them. Stop and tap a <b>✂ chip</b> to uncouple.</li>
+            <li>Goal: every wagon behind the loco, in the order shown in <b>Build</b>, counting from the loco outwards.</li>
+            <li>Drag the scenery to look around, pinch to zoom, and use the eye button for the yard view.</li>
+          </ul>
+        </details>
+        <p class="credits">Made with three.js. Each layout is generated fresh.</p>
+      </div>
+    </div>
+
+    <div id="win" class="overlay hidden">
+      <div class="card">
+        <h2>Train complete!</h2>
+        <div id="stars"></div>
+        <p id="winStats"></p>
+        <button id="btnAgain" class="primary">Next layout</button>
+        <button id="btnLook" class="secondary">Keep driving</button>
+      </div>
+    </div>
+
+    <div id="loading" class="overlay hidden"><div class="spinner"></div><p>Laying track…</p></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
