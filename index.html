@@ -17,8 +17,10 @@
         <div class="row"><span class="label">Train</span><div id="current" class="strip"></div></div>
         <div id="goalnote"></div>
       </div>
+      <canvas id="minimap" aria-label="Map"></canvas>
 
       <div id="topright">
+        <div id="moves" class="pill">0 moves</div>
         <div id="timer" class="pill">0:00</div>
         <button id="btnView" class="icon" aria-label="Toggle view"></button>
         <button id="btnSound" class="icon" aria-label="Sound"></button>
@@ -52,20 +54,26 @@
       <div class="card">
         <h1>SHUNT</h1>
         <p class="tag">Build the train. Mind the order.</p>
+        <button id="btnCampaign" class="primary">Start level 1</button>
+        <button id="btnResume" class="secondary hidden">Resume</button>
+        <div id="levels" class="levels"></div>
+        <div class="sub">Quick play: a random layout</div>
         <div class="diff">
           <button data-n="4">Easy<small>4 wagons</small></button>
-          <button data-n="6" class="sel">Normal<small>6 wagons</small></button>
-          <button data-n="8">Hard<small>8 wagons</small></button>
+          <button data-n="6" class="sel">Normal<small>6 + 1 extra</small></button>
+          <button data-n="8">Hard<small>8 + 2 extra</small></button>
         </div>
-        <button id="btnPlay" class="primary">New layout</button>
-        <button id="btnResume" class="secondary hidden">Resume</button>
+        <button id="btnPlay" class="secondary">Random layout</button>
         <details>
           <summary>How to play</summary>
           <ul>
             <li>Drag the <b>lever</b> on the right: up drives forward, down reverses. Centre stops.</li>
             <li>Tap the <b>switch button</b> (bottom left) to flip the next switch ahead, or tap any <b>switch sign</b> in the world. Yellow arrows show the route.</li>
             <li>Roll gently into wagons to <b>couple</b> them. Stop and tap a <b>✂ chip</b> to uncouple.</li>
-            <li>Goal: every wagon behind the loco, in the order shown in <b>Build</b>, counting from the loco outwards.</li>
+            <li>Goal: every wagon in <b>Build</b> behind the loco, in that order counting from the loco outwards. Extra wagons that aren't on the order stay behind.</li>
+            <li>When the train is complete the yard signals turn green: pull it out onto the main line with the loco in front. The loop north of the yard turns the train around.</li>
+            <li>Some wagons wait at industries out on the line. Tap the <b>map</b> to find them.</li>
+            <li>Tankers are fragile: couple them below 8 km/h. Every change of direction is a <b>move</b>; finish within par for 3 stars.</li>
             <li>Drag the scenery to look around, pinch to zoom, and use the eye button for the yard view.</li>
           </ul>
         </details>
@@ -75,10 +83,12 @@
 
     <div id="win" class="overlay hidden">
       <div class="card">
-        <h2>Train complete!</h2>
+        <h2 id="winTitle">Train delivered!</h2>
         <div id="stars"></div>
         <p id="winStats"></p>
-        <button id="btnAgain" class="primary">Next layout</button>
+        <p id="winTip" class="tip"></p>
+        <button id="btnAgain" class="primary">Next level</button>
+        <button id="btnRetry" class="secondary">Retry</button>
         <button id="btnLook" class="secondary">Keep driving</button>
       </div>
     </div>

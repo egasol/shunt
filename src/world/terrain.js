@@ -88,6 +88,7 @@ export class Terrain {
     this.lake = { x: this.river[0].x, z: this.river[0].z, r: rng.float(28, 40) };
 
     this._buildTrackHeights();
+    layout.afterHeights?.(this);
     this._buildHeightfield();
   }
 
@@ -223,12 +224,14 @@ export class Terrain {
   _buildHeightfield() {
     const { net } = this.layout;
     const hash = new SpatialHash(16);
-    for (const seg of net.segments) {
+    const segs = [this.layout.loop, ...net.segments.filter((s) => s.kind !== 'main')];
+    for (const seg of segs) {
+      const isLoop = seg === this.layout.loop;
       for (let i = 0; i < seg.points.length; i++) {
         const p = seg.points[i];
         let flag = seg.flags ? seg.flags[i] : 0;
         // keep tunnel mouths open: the first/last metres of a tunnel are a cutting
-        if (flag === FLAG_TUNNEL && this.tunnels.some(([a, b]) => i >= a && i <= b && (i - a < PORTAL_IN || b - i < PORTAL_IN))) flag = 0;
+        if (isLoop && flag === FLAG_TUNNEL && this.tunnels.some(([a, b]) => i >= a && i <= b && (i - a < PORTAL_IN || b - i < PORTAL_IN))) flag = 0;
         hash.add({ x: p.x, z: p.z, h: p.y, flag });
       }
     }

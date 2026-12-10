@@ -105,7 +105,7 @@ export class TrainSystem {
         const d = TrackNetwork.distanceOnPath(pr, cp) - lead.halfLen;
         if (d <= limit + 1e-6 && d > -lead.halfLen) {
           const dd = Math.max(0, d);
-          if (!hit || dd < hit.d) hit = { group: h, front: e.front, d: dd };
+          if (!hit || dd < hit.d) hit = { group: h, front: e.front, d: dd, v: e.v };
         }
       }
     }
@@ -114,7 +114,7 @@ export class TrainSystem {
     res.moved = sign * limit;
     if (hit) {
       res.hit = hit;
-      this._merge(g, hit.group, sign, hit.front);
+      this._merge(g, hit.group, sign, hit.front, [lead, hit.v]);
     }
     return res;
   }
@@ -130,7 +130,7 @@ export class TrainSystem {
     }
   }
 
-  _merge(g, other, sign, hitFront) {
+  _merge(g, other, sign, hitFront, pair) {
     const flipAll = (arr) => arr.map((v) => { v.ptr.dir = -v.ptr.dir; v.flip = !v.flip; return v; });
     let joined;
     if (sign > 0) {
@@ -145,7 +145,7 @@ export class TrainSystem {
     this.groups.push(new Group(joined));
     const impact = Math.abs(this.v);
     this.v = this.v * mOld / (mOld + mNew);
-    this.events.onCouple?.(other.vehicles, impact);
+    this.events.onCouple?.(other.vehicles, impact, pair);
   }
 
   // Uncouple loco-group between index i and i+1
@@ -179,6 +179,18 @@ export class TrainSystem {
     const back = g.vehicles.slice(li + 1);
     if (front.length && back.length) return { both: true, front, back };
     return { both: false, list: front.length ? front : back, side: front.length ? 1 : -1 };
+  }
+
+  // Is the loco at the front of its train in the direction of travel?
+  locoLeading() {
+    const g = this.locoGroup.vehicles;
+    if (this.v > 0.2) return g[0] === this.loco;
+    if (this.v < -0.2) return g[g.length - 1] === this.loco;
+    return false;
+  }
+
+  allOn(kinds) {
+    return this.locoGroup.vehicles.every((v) => kinds.includes(this.net.segments[v.ptr.seg].kind));
   }
 
   isLocked(sw) {

@@ -85,3 +85,16 @@ details li { margin: 4px 0; }
   .card { padding: 14px 20px; }
   .card h1 { font-size: 40px; }
 }
+
+#minimap { position: absolute; left: var(--pad); top: calc(max(10px, env(safe-area-inset-top)) + 118px); width: 170px; height: 112px; border-radius: 14px; background: rgba(28, 92, 120, 0.72); box-shadow: 0 4px 14px rgba(0,0,0,.2); transition: all .25s; }
+#minimap.big { background: rgba(22, 70, 94, 0.94); left: 50%; top: 50%; width: min(78vw, 760px); height: min(74vh, 480px); transform: translate(-50%, -50%); z-index: 5; }
+#moves.over { color: #ffb15b; }
+.levels { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin: 12px auto 6px; max-width: 360px; }
+.lvl { background: #eef2f6; color: #20303f; border-radius: 10px; padding: 5px 0 3px; line-height: 1.1; }
+.lvl b { display: block; font-size: 15px; }
+.lvl small { font-size: 9px; color: #e0a400; letter-spacing: 1px; }
+.lvl.next { background: #20303f; color: #fff; }
+.lvl.locked { opacity: .45; }
+.sub { font-size: 12px; opacity: .65; margin: 10px 0 6px; }
+.tip { font-size: 13px; opacity: .7; margin-top: -4px; }
+@media (max-height: 420px) { #minimap { width: 140px; height: 92px; top: calc(max(10px, env(safe-area-inset-top)) + 100px); } }

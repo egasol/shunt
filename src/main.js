@@ -9,6 +9,10 @@ import { CARGO_TYPES, CARGO_COLORS, CARGO_NAMES } from './vehicles/models.js';
 import { Audio } from './audio.js';
 import { cargoIcon, locoIcon, ICONS, drawSwitchIcon } from './ui/icons.js';
 import { Haptics, ImpactStyle, NotificationType } from '@capacitor/haptics';
+import { addLineFeatures } from './track/layout.js';
+import { buildLineFeatures, buildSignals } from './world/industry.js';
+import { levelConfig, quickConfig, parMoves, progress } from './levels.js';
+import { Minimap } from './ui/minimap.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -61,6 +65,8 @@ const haptic = (kind = 'light') => {
 // ---------------- game state ----------------
 let G = null;
 let difficulty = Number(store.get('shunt.n') || 6);
+const minimap = new Minimap($('minimap'));
+let mapBig = false;
 let throttle = 0;
 let paused = true;
 let started = false;
@@ -73,11 +79,34 @@ function disposeWorld(obj) {
   scene.remove(obj);
 }
 
-function buildGame(N, seed) {
-  if (G) disposeWorld(G.world);
-  const rng = new Rng(seed);
+function genWorld(cfg) {
+  // Some seeds can't fit the requested line-side features; step to the next seed until one does.
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const rng = new Rng(cfg.seed + attempt * 101);
+    const layout = generateLayout(rng);
+    layout.afterHeights = (t) => {
+      addLineFeatures(layout, rng, cfg, t);
+      const spurs = layout.features.filter((f) => f.kind === 'spur').length;
+      const pass = layout.features.length - spurs;
+      if (spurs < Math.min(cfg.spurs, 1) || pass < cfg.passing || (cfg.spurs >= 2 && spurs < 2 && attempt < 8)) throw new Error('retry');
+    };
+    try {
+      const terrain = new Terrain(rng, layout);
+      return { rng, layout, terrain };
+    } catch (e) {
+      if (e.message !== 'retry') throw e;
+    }
+  }
+  const rng = new Rng(cfg.seed);
   const layout = generateLayout(rng);
-  const terrain = new Terrain(rng, layout);
+  layout.afterHeights = (t) => addLineFeatures(layout, rng, cfg, t);
+  return { rng, layout, terrain: new Terrain(rng, layout) };
+}
+
+function buildGame(cfg) {
+  if (G) disposeWorld(G.world);
+  const { rng, layout, terrain } = genWorld(cfg);
+  const N = cfg.N;
   const world = new THREE.Group();
   world.add(terrain.buildMesh());
   world.add(buildTrackMeshes(layout.net, terrain));
@@ -86,6 +115,10 @@ function buildGame(N, seed) {
   world.add(markers.group);
   world.add(buildVegetation(rng, terrain));
   world.add(buildYardScenery(rng, terrain));
+  const line = buildLineFeatures(rng, layout, terrain);
+  world.add(line.group);
+  const signals = buildSignals(layout);
+  world.add(signals.group);
   const clouds = buildClouds(rng, terrain);
   world.add(clouds);
   const water = buildWater(terrain);
@@ -93,16 +126,20 @@ function buildGame(N, seed) {
   scene.add(world);
 
   const state = {
-    seed, N, rng, layout, terrain, world, markers, clouds, water,
+    cfg, seed: cfg.seed, N, rng, layout, terrain, world, markers, clouds, water, signals,
     target: [], startTime: performance.now(), elapsed: 0, won: false, hardHits: 0, couplings: 0,
+    moves: 0, lastMove: 0, spills: 0, stage: 'build', par: 0,
   };
   const trains = new TrainSystem(layout.net, world, {
-    onCouple: (vs, impact) => {
+    onCouple: (vs, impact, pair) => {
       state.couplings++;
-      const hard = impact > 3.3;
+      const fragile = cfg.fragile && pair?.some((v) => v.cargo?.type === 'tank');
+      const spill = fragile && impact > 2.25;
+      const hard = !spill && impact > 3.3;
       audio.clank(Math.min(1.6, 0.55 + impact / 4));
-      haptic(hard ? 'heavy' : 'medium');
-      if (hard) { state.hardHits++; shake(0.5); toast(`Ouch! Hard coupling at ${Math.round(impact * 3.6)} km/h`); }
+      haptic(hard || spill ? 'heavy' : 'medium');
+      if (spill) { state.spills++; shake(0.6); spillBurst(pair.find((v) => v.cargo?.type === 'tank')); toast(`Spill! Tankers need a gentle touch, under 8 km/h`); }
+      else if (hard) { state.hardHits++; shake(0.5); toast(`Ouch! Hard coupling at ${Math.round(impact * 3.6)} km/h`); }
       else if (vs.length === 1) toast(`Coupled ${vs[0].cargo.colorName.toLowerCase()} ${CARGO_NAMES[vs[0].cargo.type].toLowerCase()}`);
       else toast(`Coupled ${vs.length} wagons`);
       refreshGoal();
@@ -117,19 +154,34 @@ function buildGame(N, seed) {
   const mid = layout.yard.mMid;
   trains.addLoco(mid.id, mid.length / 2 + rng.float(-25, 25), 1);
 
-  // Cargo: N unique type/colour combos
+  // Cargo: N wagons for the order, plus decoys that must be left behind
   const combos = [];
   for (const type of CARGO_TYPES) for (const c of CARGO_COLORS) combos.push({ type, color: c.id, colorName: c.name, hex: c.hex });
   rng.shuffle(combos);
   const cargos = combos.slice(0, N).map((c, i) => ({ ...c, id: i }));
+  const decoys = combos.slice(N, N + cfg.decoys).map((c, i) => ({ ...c, id: N + i, decoy: true }));
   state.target = rng.shuffle([...cargos]);
-  // Make sure the initial placement isn't trivially the target
+  const pool = rng.shuffle([...cargos, ...decoys]);
+
+  // Some cuts start out at the industries along the line
+  const spurs = rng.shuffle([...(layout.spurs || [])]);
+  let remoteCuts = 0;
+  for (let i = 0; i < Math.min(cfg.remote, spurs.length) && pool.length > 2; i++) {
+    const n = Math.min(pool.length - 2, rng.int(1, N >= 6 ? 3 : 2));
+    const list = [];
+    // make sure each remote cut holds at least one wagon you need
+    const ti = pool.findIndex((c) => !c.decoy);
+    list.push(pool.splice(ti, 1)[0]);
+    while (list.length < n) list.push(pool.pop());
+    trains.addCut(spurs[i].id, 1, 2.2 + rng.float(0, 8), rng.shuffle(list));
+    remoteCuts++;
+  }
+
   const sidings = rng.shuffle(layout.sidings.map((seg) => {
     const deadEnd = layout.net.ends.has(seg.id * 2 + 1) ? 0 : 1;
     return { seg, deadEnd, cap: Math.floor((seg.length - 30) / 9.3), list: [] };
   }).filter((s) => s.cap > 0));
-  const used = Math.min(sidings.length - 1, Math.max(2, Math.ceil(N / 2.2)));
-  const pool = rng.shuffle([...cargos]);
+  const used = Math.min(sidings.length - 1, Math.max(2, Math.ceil(pool.length / 2.4)));
   let k = 0;
   while (pool.length) {
     const sd = sidings[k % used];
@@ -138,7 +190,6 @@ function buildGame(N, seed) {
   }
   for (const sd of sidings) {
     if (!sd.list.length) continue;
-    // maybe split into two cuts
     let s0 = 2.2;
     if (sd.list.length >= 3 && rng.chance(0.5)) {
       const cut = rng.int(1, sd.list.length - 1);
@@ -148,10 +199,15 @@ function buildGame(N, seed) {
     } else trains.addCut(sd.seg.id, sd.deadEnd, s0 + rng.float(0, 6), sd.list);
   }
   trains.syncMeshes();
+  state.par = parMoves(cfg, remoteCuts);
+  state.places = line.places;
+  minimap.setWorld(layout, line.places);
   G = state;
   throttle = 0;
   setLever(0);
+  signals.setGreen(false);
   cam.mode = 'follow';
+  setViewIcon();
   cam.dist = 34; cam.phi = 0.42;
   const fv = trains.forwardVector();
   cam.theta = Math.atan2(-fv.x, -fv.z) + 0.6;
@@ -351,37 +407,74 @@ document.querySelectorAll('.diff button').forEach((b) => {
   });
 });
 
+function renderLevels() {
+  const el = $('levels');
+  const top = progress.unlocked();
+  const n = Math.max(12, Math.ceil((top + 1) / 6) * 6);
+  el.innerHTML = '';
+  for (let L = 1; L <= n; L++) {
+    const b = document.createElement('button');
+    const st = progress.stars(L);
+    b.className = 'lvl' + (L > top ? ' locked' : '') + (L === top ? ' next' : '');
+    b.innerHTML = `<b>${L}</b><small>${L > top ? '🔒' : '★'.repeat(st) + '☆'.repeat(3 - st)}</small>`;
+    b.disabled = L > top;
+    b.addEventListener('click', () => startConfig(levelConfig(L)));
+    el.appendChild(b);
+  }
+  $('btnCampaign').textContent = top === 1 && !progress.stars(1) ? 'Start level 1' : `Play level ${top}`;
+}
+
 function openMenu() {
   paused = true;
+  renderLevels();
   $('btnResume').classList.toggle('hidden', !started || G?.won);
-  $('btnPlay').textContent = started ? 'New layout' : 'Play';
   $('menu').classList.remove('hidden');
 }
 function closeOverlays() { $('menu').classList.add('hidden'); $('win').classList.add('hidden'); }
 
-function newGame() {
+const sameCfg = (a, b) => a && b && a.mode === b.mode && a.level === b.level && (a.mode === 'campaign' || a.N === b.N);
+function startConfig(cfg) {
   audio.unlock();
   closeOverlays();
-  if (!started && G && G.N === difficulty) {
-    started = true; paused = false;
-    G.startTime = performance.now();
-    $('hud').classList.remove('hidden');
-    hint();
+  if (!started && G && sameCfg(G.cfg, cfg)) {
+    begin();
     return;
   }
   $('loading').classList.remove('hidden');
   setTimeout(() => {
-    buildGame(difficulty, (Math.random() * 1e9) | 0);
+    buildGame(cfg);
     $('loading').classList.add('hidden');
-    $('hud').classList.remove('hidden');
-    started = true; paused = false;
-    hint();
+    begin();
   }, 40);
 }
-$('btnPlay').addEventListener('click', newGame);
-$('btnAgain').addEventListener('click', newGame);
+function begin() {
+  started = true; paused = false;
+  G.startTime = performance.now();
+  $('hud').classList.remove('hidden');
+  hint();
+  const c = G.cfg;
+  const intro = [];
+  if (c.mode === 'campaign') intro.push(`Level ${c.level}`);
+  if (c.remote) intro.push('Some wagons wait out at the industries: check the map');
+  if (c.decoys) intro.push(`Leave the ${c.decoys} extra wagon${c.decoys > 1 ? 's' : ''} behind`);
+  if (c.fragile) intro.push('Tankers are fragile: couple them below 8 km/h');
+  intro.forEach((m, i) => setTimeout(() => toast(m), 900 + i * 2600 + (store.get('shunt.hinted2') ? 0 : 7000)));
+  store.set('shunt.hinted2', '1');
+}
+$('btnCampaign').addEventListener('click', () => startConfig(levelConfig(progress.unlocked())));
+$('btnPlay').addEventListener('click', () => startConfig(quickConfig(difficulty, (Math.random() * 1e9) | 0)));
+$('btnAgain').addEventListener('click', () => {
+  const c = G.cfg;
+  startConfig(c.mode === 'campaign' ? levelConfig(c.level + 1) : quickConfig(difficulty, (Math.random() * 1e9) | 0));
+});
+$('btnRetry').addEventListener('click', () => {
+  const c = G.cfg;
+  started = false; G.cfg = null; // force a rebuild of the same layout
+  startConfig(c);
+});
 $('btnResume').addEventListener('click', () => { closeOverlays(); paused = false; G.startTime = performance.now() - G.elapsed * 1000; });
 $('btnLook').addEventListener('click', () => { closeOverlays(); paused = false; });
+$('minimap').addEventListener('pointerdown', (e) => { e.stopPropagation(); mapBig = !mapBig; $('minimap').classList.toggle('big', mapBig); haptic('light'); });
 
 function hint() {
   if (store.get('shunt.hinted')) return;
@@ -441,7 +534,7 @@ function refreshGoal() {
       add(v, good ? 'ok' : 'bad');
     });
     for (let i = list.length; i < G.N; i++) { const s = document.createElement('div'); s.className = 'slot'; cur.appendChild(s); }
-    $('goalnote').textContent = '';
+    $('goalnote').textContent = list.some((v) => v.cargo.decoy) ? 'That wagon is not on the order: leave it behind.' : '';
   }
   // mark target progress
   const timgs = $('target').querySelectorAll('img:not(.loco)');
@@ -449,24 +542,61 @@ function refreshGoal() {
     const good = !con.both && list[i] && list.slice(0, i + 1).every((v, j) => v.cargo === G.target[j]);
     img.classList.toggle('ok', !!good);
   });
-  if (!con.both && list.length === G.N && list.every((v, i) => v.cargo === G.target[i]) && !G.won) win();
+  const complete = !con.both && list.length === G.N && list.every((v, i) => v.cargo === G.target[i]);
+  if (G.won) return;
+  if (complete && G.stage !== 'depart') {
+    G.stage = 'depart';
+    G.signals.setGreen(true);
+    audio.jingle();
+    haptic('medium');
+    toast('Train complete! Signals are green');
+  } else if (!complete && G.stage === 'depart') {
+    G.stage = 'build';
+    G.signals.setGreen(false);
+  }
+  if (G.stage === 'depart') $('goalnote').textContent = 'Pull the train out of the yard onto the main line, loco in front.';
+}
+
+function checkDeparture() {
+  if (G.won || G.stage !== 'depart') return;
+  if (G.trains.allOn(['main']) && G.trains.locoLeading()) win();
 }
 
 function win() {
   G.won = true;
   G.elapsed = (performance.now() - G.startTime) / 1000;
-  audio.jingle();
-  haptic('heavy');
   audio.horn(1.2);
-  const par = G.N * 50;
-  let stars = G.elapsed < par ? 3 : G.elapsed < par * 1.8 ? 2 : 1;
-  if (G.hardHits >= 2) stars = Math.max(1, stars - 1);
+  haptic('heavy');
+  let stars = G.moves <= G.par ? 3 : G.moves <= G.par * 1.5 ? 2 : 1;
+  stars = Math.max(1, stars - G.spills - (G.hardHits >= 2 ? 1 : 0));
+  const c = G.cfg;
+  if (c.mode === 'campaign') progress.save(c.level, stars);
   setTimeout(() => {
+    audio.jingle();
+    $('winTitle').textContent = c.mode === 'campaign' ? `Level ${c.level} complete!` : 'Train delivered!';
     $('stars').innerHTML = [1, 2, 3].map((i) => `<span class="${i <= stars ? '' : 'off'}">★</span>`).join('');
-    $('winStats').textContent = `${fmtTime(G.elapsed)} · ${G.couplings} couplings · ${G.hardHits} hard bumps`;
+    const bits = [`${G.moves} moves (par ${G.par})`, fmtTime(G.elapsed)];
+    if (G.spills) bits.push(`${G.spills} spill${G.spills > 1 ? 's' : ''}`);
+    if (G.hardHits) bits.push(`${G.hardHits} hard bump${G.hardHits > 1 ? 's' : ''}`);
+    $('winStats').textContent = bits.join(' · ');
+    $('winTip').textContent = stars < 3 ? (G.spills ? 'Tip: creep into tankers slowly.' : `Tip: finish within ${G.par} moves for 3 stars. A move is each change of direction.`) : '';
+    $('btnAgain').textContent = c.mode === 'campaign' ? 'Next level' : 'New layout';
     $('win').classList.remove('hidden');
     paused = true;
-  }, 1600);
+  }, 2200);
+}
+
+function spillBurst(v) {
+  if (!v) return;
+  for (let i = 0; i < 14; i++) {
+    const p = puffs.find((x) => !x.visible);
+    if (!p) break;
+    p.visible = true;
+    p.position.copy(v.mesh.position); p.position.y += 2.5;
+    p.material.color.set('#2b2420');
+    p.userData.life = 0; p.userData.max = 1.4 + Math.random();
+    p.userData.vel.set((Math.random() - 0.5) * 6, 1 + Math.random() * 3, (Math.random() - 0.5) * 6);
+  }
 }
 
 const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -496,6 +626,7 @@ function updateSmoke(dt) {
     if (!p) break;
     p.visible = true;
     p.position.copy(L.model.stackPos).applyMatrix4(L.mesh.matrixWorld);
+    p.material.color.set('#6f6f6f');
     p.userData.life = 0;
     p.userData.max = 2.2 + Math.random();
     p.userData.vel.set((Math.random() - 0.5) * 0.8, 2.2 + Math.abs(throttle) * 2, (Math.random() - 0.5) * 0.8);
@@ -523,7 +654,9 @@ function updateHud(now) {
   $('speed').querySelector('b').textContent = Math.round(Math.abs(trains.v) * 3.6);
   const el = G.won ? G.elapsed : (now - G.startTime) / 1000;
   if (!G.won) G.elapsed = el;
-  $('timer').textContent = fmtTime(el);
+  $('timer').textContent = (G.cfg.mode === 'campaign' ? `L${G.cfg.level} · ` : '') + fmtTime(el);
+  $('moves').textContent = `${G.moves}/${G.par} moves`;
+  $('moves').classList.toggle('over', G.moves > G.par);
 
   // next switch ahead
   const dir = throttle !== 0 ? Math.sign(throttle) : trains.lastDir;
@@ -597,7 +730,13 @@ function frame(now) {
     const t = now / 1000;
     if (!paused) {
       G.trains.update(dt, throttle);
+      if (Math.abs(G.trains.v) > 0.4) {
+        const d = Math.sign(G.trains.v);
+        if (d !== G.lastMove) { G.lastMove = d; if (!G.won) G.moves++; }
+      }
+      checkDeparture();
       updateHud(now);
+      minimap.draw(G.trains, mapBig);
       audio.update(dt, G.trains.v, throttle, G.trains.locoInTunnel());
     } else if (!started) {
       cam.theta += dt * 0.05; // gentle menu orbit
@@ -615,7 +754,10 @@ function frame(now) {
 
 // boot: build a world behind the menu
 const params = new URLSearchParams(location.search);
-buildGame(difficulty, Number(params.get('seed')) || ((Math.random() * 1e9) | 0));
-if (params.has('play')) newGame();
+if (params.get('seed')) buildGame(quickConfig(difficulty, Number(params.get('seed'))));
+else buildGame(params.get('level') ? levelConfig(Number(params.get('level'))) : levelConfig(progress.unlocked()));
+renderLevels();
+if (params.has('play')) startConfig(G.cfg);
 requestAnimationFrame(frame);
 window.__shunt = { get G() { return G; }, setLever, toggleSwitch, cam };
+window.__refresh = refreshGoal; window.__check = checkDeparture;
