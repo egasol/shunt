@@ -3,6 +3,7 @@ import { clamp, lerp, smoothstep } from '../rng.js';
 import { FLAG_BRIDGE, FLAG_TUNNEL } from '../track/network.js';
 
 export const SEA_LEVEL = 0;
+export const PORTAL_IN = 7; // portal sits this many metres inside the tunnel run
 
 function distToPolyline(x, z, pts) {
   let best = Infinity, bi = 0;
@@ -121,7 +122,8 @@ export class Terrain {
   // Natural terrain before track earthworks.
   natural(x, z) {
     const r = this._islandR(x, z) + this.fbm(this.nCoast, x, z, 3, 1 / 260) * 0.16;
-    const land = smoothstep(1.08, 0.86, r);
+    let land = smoothstep(1.08, 0.86, r);
+    for (const e of this.layout.extraLand || []) land = Math.max(land, smoothstep(e.r + 90, e.r + 10, Math.hypot(x - e.x, z - e.z)));
     let h = 6 + this.fbm(this.nHill, x, z, 4, 1 / 320) * 21;
     const ridge = 1 - Math.abs(this.fbm(this.nRidge, x, z, 3, 1 / 420));
     h += Math.pow(ridge, 3) * 24;
@@ -174,10 +176,20 @@ export class Terrain {
       const e = Math.min(i, N - 1 - i);
       h[i] = lerp(this.yardH, Math.max(h[i], 4.5), smoothstep(20, 140, e));
     }
-    const g = 0.05;
-    for (let pass = 0; pass < 3; pass++) {
-      for (let i = 1; i < N; i++) h[i] = clamp(h[i], h[i - 1] - g, h[i - 1] + g);
-      for (let i = N - 2; i >= 0; i--) h[i] = clamp(h[i], h[i + 1] - g, h[i + 1] + g);
+    // Grade limit (per metre of horizontal distance). Pin both ends to the yard first so the
+    // constraints are always solvable, then relax forwards/backwards until consistent.
+    const g = 0.045;
+    const dxz = [0];
+    for (let i = 1; i < N; i++) dxz.push(dxz[i - 1] + Math.hypot(P[i].x - P[i - 1].x, P[i].z - P[i - 1].z));
+    const total = dxz[N - 1];
+    for (let i = 0; i < N; i++) {
+      const e = Math.min(dxz[i], total - dxz[i]) * g * 0.95;
+      h[i] = clamp(h[i], this.yardH - e, this.yardH + e);
+    }
+    h = box(h, 6); // gentle vertical curves
+    for (let pass = 0; pass < 6; pass++) {
+      for (let i = 1; i < N; i++) { const m = g * (dxz[i] - dxz[i - 1]); h[i] = clamp(h[i], h[i - 1] - m, h[i - 1] + m); }
+      for (let i = N - 2; i >= 0; i--) { const m = g * (dxz[i + 1] - dxz[i]); h[i] = clamp(h[i], h[i + 1] - m, h[i + 1] + m); }
     }
     h[0] = this.yardH; h[N - 1] = this.yardH;
     P.forEach((p, i) => (p.y = h[i]));
@@ -214,7 +226,10 @@ export class Terrain {
     for (const seg of net.segments) {
       for (let i = 0; i < seg.points.length; i++) {
         const p = seg.points[i];
-        hash.add({ x: p.x, z: p.z, h: p.y, flag: seg.flags ? seg.flags[i] : 0 });
+        let flag = seg.flags ? seg.flags[i] : 0;
+        // keep tunnel mouths open: the first/last metres of a tunnel are a cutting
+        if (flag === FLAG_TUNNEL && this.tunnels.some(([a, b]) => i >= a && i <= b && (i - a < PORTAL_IN || b - i < PORTAL_IN))) flag = 0;
+        hash.add({ x: p.x, z: p.z, h: p.y, flag });
       }
     }
     this.trackHash = hash;

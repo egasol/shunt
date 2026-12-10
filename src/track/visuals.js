@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { FLAG_BRIDGE, FLAG_TUNNEL } from './network.js';
+import { PORTAL_IN } from '../world/terrain.js';
 
 export const RAIL_TOP = 0.49;
 export const GAUGE = 1.435;
@@ -163,10 +164,10 @@ export function buildStructures(layout, terrain) {
   archProfile.push([-W, WH], [-W, -0.8]);
 
   for (const [a, b] of terrain.tunnels) {
-    const pts = P.slice(Math.max(0, a - 1), Math.min(P.length, b + 2));
+    const pts = P.slice(a + PORTAL_IN - 1, b - PORTAL_IN + 2);
     const tube = new THREE.Mesh(extrudeProfile(pts, archProfile, true), stoneDark);
     group.add(tube);
-    for (const [i, dir] of [[a, -1], [b, 1]]) {
+    for (const [i, dir] of [[a + PORTAL_IN, -1], [b - PORTAL_IN, 1]]) {
       const portal = makePortal(stone, W, WH);
       const s = loop.cum[i];
       loop.pointAt(s, portal.position);

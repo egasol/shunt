@@ -116,7 +116,9 @@ export function generateLayout(rng) {
     const net = new TrackNetwork();
     const mW = net.addSegment(new Turtle(-YX, 0, 0).straight(YX - SWX).pts, 'yard');
     const mMid = net.addSegment(new Turtle(-SWX, 0, 0).straight(2 * SWX).pts, 'yard');
-    const mE = net.addSegment(new Turtle(SWX, 0, 0).straight(YX - SWX).pts, 'yard');
+    const BX = (SWX + YX) / 2;
+    const mE = net.addSegment(new Turtle(SWX, 0, 0).straight(BX - SWX).pts, 'yard');
+    const mE2 = net.addSegment(new Turtle(BX, 0, 0).straight(YX - BX).pts, 'yard');
 
     // West ladder: 3 sidings on +z, dead-ending towards the east.
     const wEnds = [rng.float(35, 60), rng.float(20, 45), rng.float(5, 30)];
@@ -163,14 +165,26 @@ export function generateLayout(rng) {
     if (clash) continue;
 
     const loop = net.addSegment(loopPts, 'main');
-    net.link(mE, 1, loop, 0);
+    net.link(mE2, 1, loop, 0);
+
+    // Reversing (balloon) loop north of the east end: drive in, come back facing the other way.
+    const spurT = new Turtle(BX, 0, 0).arc(50, Math.PI / 2).straight(18);
+    const spur = net.addSegment(spurT.pts, 'lead');
+    const R = 38, beta = Math.PI / 3;
+    const bT = new Turtle(spurT.x, spurT.z, spurT.a).arc(R, -beta).arc(R, Math.PI + 2 * beta).arc(R, -beta);
+    bT.pts[bT.pts.length - 1].set(spurT.x, 0, spurT.z);
+    const balloon = net.addSegment(bT.pts, 'balloon');
+    net.addSwitch([mE, 1], [mE2, 0], [spur, 0]);
+    net.addSwitch([spur, 1], [balloon, 0], [balloon, 1]);
+    const balloonCenter = { x: spurT.x, z: spurT.z + R * 1.6, r: R + 30 };
     net.link(loop, 1, mW, 0);
 
     net.computeSwitchSides();
     return {
       net,
       loop,
-      yard: { mW, mMid, mE, YX, SWX },
+      yard: { mW, mMid, mE, mE2, YX, SWX },
+      extraLand: [balloonCenter],
       sidings: [...west.sidings, ...east.sidings],
       ellipse: { ax, az, cx: 0, cz: -az + 20 },
     };
