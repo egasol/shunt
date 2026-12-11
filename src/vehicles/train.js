@@ -15,7 +15,7 @@ export class Vehicle {
     this.wheels = model.wheels;
     this.len = model.len;
     this.halfLen = model.len / 2;
-    this.bogie = model.len / 2 - 2.0;
+    this.bogie = model.bogie ?? model.len / 2 - 2.0;
     this.isLoco = !!opts.isLoco;
     this.cargo = opts.cargo || null; // {type, color}
     this.ptr = { seg: 0, s: 0, dir: 1 }; // dir: group-forward along +s?

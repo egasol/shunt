@@ -5,8 +5,9 @@ import { Terrain } from './world/terrain.js';
 import { buildTrackMeshes, buildStructures, buildSwitchMarkers } from './track/visuals.js';
 import { buildVegetation, buildYardScenery, buildClouds, buildWater, buildSky } from './world/scenery.js';
 import { TrainSystem } from './vehicles/train.js';
-import { CARGO_TYPES, CARGO_COLORS, CARGO_NAMES, PLAYER_COLORS } from './vehicles/models.js';
+import { CARGO_TYPES, CARGO_COLORS, CARGO_NAMES, PLAYER_COLORS, wagonLength } from './vehicles/models.js';
 import { Audio } from './audio.js';
+import { loadAssets } from './assets.js';
 import { cargoIcon, locoIcon, ICONS, drawSwitchIcon } from './ui/icons.js';
 import { Haptics, ImpactStyle, NotificationType } from '@capacitor/haptics';
 import { addLineFeatures } from './track/layout.js';
@@ -212,7 +213,7 @@ function buildGame(cfg, mySlot = 0) {
 
   const sidings = rng.shuffle(layout.sidings.map((seg) => {
     const deadEnd = layout.net.ends.has(seg.id * 2 + 1) ? 0 : 1;
-    return { seg, deadEnd, cap: Math.floor((seg.length - 30) / 9.3), list: [] };
+    return { seg, deadEnd, cap: Math.floor((seg.length - 30) / (wagonLength() + 0.1)), list: [] };
   }).filter((s) => s.cap > 0));
   const used = Math.min(sidings.length - 1, Math.max(2, Math.ceil(pool.length / 2.4)));
   let k = 0;
@@ -227,7 +228,7 @@ function buildGame(cfg, mySlot = 0) {
     if (sd.list.length >= 3 && rng.chance(0.5)) {
       const cut = rng.int(1, sd.list.length - 1);
       trains.addCut(sd.seg.id, sd.deadEnd, s0, sd.list.slice(0, cut));
-      s0 += cut * 9.2 + rng.float(4, 14);
+      s0 += cut * wagonLength() + rng.float(4, 14);
       trains.addCut(sd.seg.id, sd.deadEnd, s0, sd.list.slice(cut));
     } else trains.addCut(sd.seg.id, sd.deadEnd, s0 + rng.float(0, 6), sd.list);
   }
@@ -550,11 +551,11 @@ function startConfig(cfg) {
     return;
   }
   $('loading').classList.remove('hidden');
-  setTimeout(() => {
+  assetsReady.then(() => setTimeout(() => {
     buildGame(cfg);
     $('loading').classList.add('hidden');
     begin();
-  }, 40);
+  }, 40));
 }
 let introTimers = [];
 function begin() {
@@ -1158,14 +1159,14 @@ function startMp(cfg, me) {
   $('loading').classList.remove('hidden');
   started = false;
   if (G) G.built = false;
-  setTimeout(() => {
+  assetsReady.then(() => setTimeout(() => {
     buildGame(cfg, me);
     G.built = true;
     $('loading').classList.add('hidden');
     $('btnRetry').classList.remove('hidden');
     $('btnAgain').classList.remove('hidden');
     begin();
-  }, 40);
+  }, 40));
 }
 
 // Opened from a scanned shunt://join/CODE link (Android camera app) or a ?join=CODE web link.
@@ -1177,10 +1178,13 @@ try {
 
 // boot: build a world behind the menu
 const params = new URLSearchParams(location.search);
-if (params.get('seed')) buildGame(quickConfig(difficulty, Number(params.get('seed'))));
-else buildGame(params.get('level') ? levelConfig(Number(params.get('level'))) : levelConfig(progress.unlocked()));
-renderLevels();
-if (params.has('play')) startConfig(G.cfg);
-if (params.get('join')) joinFromUrl(`join/${params.get('join')}`);
+const assetsReady = loadAssets().catch((e) => console.warn('[assets]', e));
+assetsReady.then(() => {
+  if (params.get('seed')) buildGame(quickConfig(difficulty, Number(params.get('seed'))));
+  else buildGame(params.get('level') ? levelConfig(Number(params.get('level'))) : levelConfig(progress.unlocked()));
+  renderLevels();
+  if (params.has('play')) startConfig(G.cfg);
+  if (params.get('join')) joinFromUrl(`join/${params.get('join')}`);
+});
 requestAnimationFrame(frame);
-window.__shunt = { get G() { return G; }, get mp() { return mp; }, genWorld, buildGame, mpConfig, setLever, toggleSwitch, cam, hostLobby, connectTo };
+window.__shunt = { get G() { return G; }, get mp() { return mp; }, genWorld, buildGame, mpConfig, setLever, toggleSwitch, cam, hostLobby, connectTo, get assetsReady() { return assetsReady; } };
