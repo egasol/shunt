@@ -112,7 +112,7 @@ function buildGame(cfg) {
   world.add(buildTrackMeshes(layout.net, terrain));
   const structures = buildStructures(layout, terrain);
   world.add(structures);
-  terrain.setPortals(structures.userData.portals, structures.userData.portalSize);
+  terrain.setPortals(structures.userData.portalBoxes, structures.userData.portalHalfW);
   const markers = buildSwitchMarkers(layout.net);
   world.add(markers.group);
   world.add(buildVegetation(rng, terrain));
@@ -232,6 +232,7 @@ const _v = new THREE.Vector3(), _w = new THREE.Vector3();
 function angleDiff(a, b) { let d = b - a; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return d; }
 
 function updateCamera(dt, now) {
+  if (cam.mode === 'debug') { camera.position.copy(cam.dpos); camera.lookAt(cam.dlook); return; }
   const { trains, terrain } = G;
   const lp = trains.loco.mesh.position;
   const k = 1 - Math.exp(-dt * 5);

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { FLAG_BRIDGE, FLAG_TUNNEL } from './network.js';
-import { PORTAL_IN } from '../world/terrain.js';
+import { PORTAL_IN, SLOT_LEN } from '../world/terrain.js';
 
 export const RAIL_TOP = 0.49;
 export const GAUGE = 1.435;
@@ -163,25 +163,43 @@ export function buildStructures(layout, terrain) {
   }
   archProfile.push([-W, WH], [-W, -0.8]);
 
-  const portals = [];
-  group.userData.portals = portals;
-  group.userData.portalSize = { W, H: WH + W };
+  const boxes = [];
+  group.userData.portalBoxes = boxes;
+  group.userData.portalHalfW = W - 0.05;
+  const wallMat = new THREE.MeshLambertMaterial({ color: '#a59d8f', side: THREE.DoubleSide, flatShading: true });
+  const floorMat = new THREE.MeshLambertMaterial({ color: '#7d7465', flatShading: true });
+  const at = (i) => P[Math.max(0, Math.min(P.length - 1, i))];
   for (const [a, b] of terrain.tunnels) {
     const pts = P.slice(a + PORTAL_IN - 1, b - PORTAL_IN + 2);
     const tube = new THREE.Mesh(extrudeProfile(pts, archProfile, true), stoneDark);
     group.add(tube);
-    for (const [i, dir] of [[a + PORTAL_IN, -1], [b - PORTAL_IN, 1]]) {
+    for (const [F, dir] of [[a + PORTAL_IN, -1], [b - PORTAL_IN, 1]]) {
       const portal = makePortal(stone, W, WH);
-      const s = loop.cum[i];
+      const s = loop.cum[F];
       loop.pointAt(s, portal.position);
       const tan = loop.tangentAt(s).multiplyScalar(dir);
       portal.rotation.y = Math.atan2(tan.x, tan.z);
       group.add(portal);
-      // frame for cutting the terrain out of the opening: z points into the tunnel
-      const into = tan.clone().negate().setY(0).normalize();
-      const right = new THREE.Vector3(-into.z, 0, into.x);
-      const m = new THREE.Matrix4().makeBasis(right, new THREE.Vector3(0, 1, 0), into).setPosition(portal.position);
-      portals.push(m.invert());
+      // the cutting in front of the portal: points from the outer end up to the facade
+      const slot = [];
+      for (let k = SLOT_LEN; k >= 0; k--) slot.push(at(F + dir * k));
+      group.add(buildCutting(slot, W, terrain, wallMat, floorMat));
+      // terrain cut-out boxes along the cutting (two short boxes follow curves closely)
+      for (const [k0, k1] of [[16, 7], [8, -2]]) {
+        const p0 = at(F + dir * k0), p1 = at(F + dir * k1);
+        const into = p1.clone().sub(p0);
+        const len = into.length();
+        into.normalize();
+        const right = new THREE.Vector3(-into.z, 0, into.x).normalize();
+        const up = new THREE.Vector3().crossVectors(into, right);
+        if (up.y < 0) { up.negate(); right.negate(); }
+        const m = new THREE.Matrix4().makeBasis(right, up, into).setPosition(p0).invert();
+        const e = m.elements;
+        // stop inside the facade: behind it the hill must stay, or you would see through it
+        const zMax = k1 < 0 ? at(F).clone().sub(p0).dot(into) + 0.4 : len;
+        e[3] = 0.12; e[7] = 200; e[11] = -0.5; e[15] = zMax;
+        boxes.push(m);
+      }
     }
     // tunnel lights
     const lampMat = new THREE.MeshBasicMaterial({ color: '#ffd98a' });
@@ -242,6 +260,52 @@ export function buildStructures(layout, terrain) {
     }
   }
   return group;
+}
+
+// A stone-lined cutting leading up to a portal: a gravel floor and two retaining walls whose top
+// follows the hillside beside them, so the terrain cut out by the shader never shows its edge.
+function buildCutting(points, W, terrain, wallMat, floorMat) {
+  const fr = frames(points);
+  const T = 0.9; // wall thickness
+  const tops = [];
+  let run = 1.2;
+  for (const f of fr) {
+    let h = 1.2;
+    for (const side of [-1, 1]) for (const off of [W + T, W + 2.5]) {
+      h = Math.max(h, terrain.height(f.p.x + f.right.x * off * side, f.p.z + f.right.z * off * side) - f.p.y + 0.35);
+    }
+    run = Math.max(run, Math.min(h, 13));
+    tops.push(run);
+  }
+  const wall = [], floor = [];
+  const quad = (arr, a, b, c, d) => arr.push(...a, ...b, ...c, ...a, ...c, ...d);
+  const v = (f, u, y) => [f.p.x + f.right.x * u, f.p.y + y, f.p.z + f.right.z * u];
+  for (let i = 0; i < fr.length - 1; i++) {
+    const f0 = fr[i], f1 = fr[i + 1], t0 = tops[i], t1 = tops[i + 1];
+    for (const side of [-1, 1]) {
+      const ui = W * side, uo = (W + T) * side;
+      quad(wall, v(f0, ui, -0.6), v(f1, ui, -0.6), v(f1, ui, t1), v(f0, ui, t0)); // inner face
+      quad(wall, v(f0, ui, t0), v(f1, ui, t1), v(f1, uo, t1 + 0.15), v(f0, uo, t0 + 0.15)); // coping
+      quad(wall, v(f0, uo, t0 + 0.15), v(f1, uo, t1 + 0.15), v(f1, uo, -2), v(f0, uo, -2)); // outer face
+    }
+    quad(floor, v(f0, -W, -0.42), v(f0, W, -0.42), v(f1, W, -0.42), v(f1, -W, -0.42));
+  }
+  // end caps at the outer end of each wall
+  const f0 = fr[0];
+  for (const side of [-1, 1]) quad(wall, v(f0, W * side, -0.6), v(f0, W * side, tops[0]), v(f0, (W + T) * side, tops[0] + 0.15), v(f0, (W + T) * side, -2));
+  const mk = (arr, mat) => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
+    g.computeVertexNormals();
+    const m = new THREE.Mesh(g, mat);
+    m.receiveShadow = true;
+    return m;
+  };
+  const g = new THREE.Group();
+  const w = mk(wall, wallMat);
+  w.castShadow = true;
+  g.add(w, mk(floor, floorMat));
+  return g;
 }
 
 function makePortal(mat, W, WH) {
