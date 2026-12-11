@@ -11,6 +11,16 @@ Every push to `main` builds an APK in GitHub Actions and attaches it to a releas
 - **Couple** by rolling gently into wagons. **Uncouple** by stopping and tapping a ✂ chip.
 - Drag to look around, pinch to zoom, map button for the yard view.
 
+## Play together
+Two to four phones, all online. One player taps **Play together → Host a game** and picks a mode; the others tap **Join a game** and point the camera at the host's QR code (or type the 5-letter code). The host taps **Start**.
+
+- **Co-op**: one long order. Every player drives a loco; any loco can deliver the finished train. Split up: fetch wagons from the industries, sort cuts onto sidings, hand them over.
+- **Race**: everyone gets the same order and the yard holds a copy of each wagon per player. First to pull a correct train out onto the main line wins.
+
+Locos never couple to each other; they stop buffer to buffer. Multiplayer layouts add a bypass line through the yard and two passing loops on the main line so you can get round each other.
+
+How it works: the host's phone runs the game and streams the state to the others over WebRTC data channels ([PeerJS](https://peerjs.com/)). The free public PeerJS server only introduces the phones to each other; the game traffic then goes phone to phone (or via PeerJS's free TURN relay when a network blocks direct connections). No accounts or servers to set up. For testing on a laptop, run your own PeerServer and add `?peerhost=localhost&peerport=9000` to the URL.
+
 ## Develop
 ```
 npm install

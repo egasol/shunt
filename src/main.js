@@ -5,14 +5,17 @@ import { Terrain } from './world/terrain.js';
 import { buildTrackMeshes, buildStructures, buildSwitchMarkers } from './track/visuals.js';
 import { buildVegetation, buildYardScenery, buildClouds, buildWater, buildSky } from './world/scenery.js';
 import { TrainSystem } from './vehicles/train.js';
-import { CARGO_TYPES, CARGO_COLORS, CARGO_NAMES } from './vehicles/models.js';
+import { CARGO_TYPES, CARGO_COLORS, CARGO_NAMES, PLAYER_COLORS } from './vehicles/models.js';
 import { Audio } from './audio.js';
 import { cargoIcon, locoIcon, ICONS, drawSwitchIcon } from './ui/icons.js';
 import { Haptics, ImpactStyle, NotificationType } from '@capacitor/haptics';
 import { addLineFeatures } from './track/layout.js';
 import { buildLineFeatures, buildSignals } from './world/industry.js';
-import { levelConfig, quickConfig, parMoves, progress } from './levels.js';
+import { levelConfig, quickConfig, mpConfig, parMoves, progress } from './levels.js';
 import { Minimap } from './ui/minimap.js';
+import { Host, Guest, parseCode, joinLink, MAX_PLAYERS } from './net/mp.js';
+import { drawQR, Scanner } from './ui/lobby.js';
+import { App } from '@capacitor/app';
 
 const $ = (id) => document.getElementById(id);
 
@@ -81,14 +84,19 @@ function disposeWorld(obj) {
 
 function genWorld(cfg) {
   // Some seeds can't fit the requested line-side features; step to the next seed until one does.
-  for (let attempt = 0; attempt < 12; attempt++) {
+  // Multiplayer cares most about the passing loops, so it keeps looking longer for them.
+  const multi = (cfg.players || 1) > 1;
+  for (let attempt = 0; attempt < (multi ? 40 : 12); attempt++) {
     const rng = new Rng(cfg.seed + attempt * 101);
-    const layout = generateLayout(rng);
+    const layout = generateLayout(rng, { bypass: cfg.bypass });
     layout.afterHeights = (t) => {
       addLineFeatures(layout, rng, cfg, t);
       const spurs = layout.features.filter((f) => f.kind === 'spur').length;
       const pass = layout.features.length - spurs;
-      if (spurs < Math.min(cfg.spurs, 1) || pass < cfg.passing || (cfg.spurs >= 2 && spurs < 2 && attempt < 8)) throw new Error('retry');
+      const bad = multi
+        ? spurs < 1 || pass < (attempt < 30 ? cfg.passing : 1) || (cfg.spurs >= 2 && spurs < 2 && attempt < 12)
+        : spurs < Math.min(cfg.spurs, 1) || pass < cfg.passing || (cfg.spurs >= 2 && spurs < 2 && attempt < 8);
+      if (bad) throw new Error('retry');
     };
     try {
       const terrain = new Terrain(rng, layout);
@@ -98,12 +106,12 @@ function genWorld(cfg) {
     }
   }
   const rng = new Rng(cfg.seed);
-  const layout = generateLayout(rng);
+  const layout = generateLayout(rng, { bypass: cfg.bypass });
   layout.afterHeights = (t) => addLineFeatures(layout, rng, cfg, t);
   return { rng, layout, terrain: new Terrain(rng, layout) };
 }
 
-function buildGame(cfg) {
+function buildGame(cfg, mySlot = 0) {
   if (G) disposeWorld(G.world);
   const { rng, layout, terrain } = genWorld(cfg);
   const N = cfg.N;
@@ -130,31 +138,50 @@ function buildGame(cfg) {
   const state = {
     cfg, seed: cfg.seed, N, rng, layout, terrain, world, markers, clouds, water, signals,
     target: [], startTime: performance.now(), elapsed: 0, won: false, hardHits: 0, couplings: 0,
-    moves: 0, lastMove: 0, spills: 0, stage: 'build', par: 0,
+    moves: 0, lastMove: 0, spills: 0, stage: 'build', par: 0, mySlot, winner: -1,
   };
   const trains = new TrainSystem(layout.net, world, {
-    onCouple: (vs, impact, pair) => {
-      state.couplings++;
+    onCouple: (vs, impact, pair, loco) => {
       const fragile = cfg.fragile && pair?.some((v) => v.cargo?.type === 'tank');
       const spill = fragile && impact > 2.25;
       const hard = !spill && impact > 3.3;
-      audio.clank(Math.min(1.6, 0.55 + impact / 4));
-      haptic(hard || spill ? 'heavy' : 'medium');
-      if (spill) { state.spills++; shake(0.6); spillBurst(pair.find((v) => v.cargo?.type === 'tank')); toast(`Spill! Tankers need a gentle touch, under 8 km/h`); }
-      else if (hard) { state.hardHits++; shake(0.5); toast(`Ouch! Hard coupling at ${Math.round(impact * 3.6)} km/h`); }
-      else if (vs.length === 1) toast(`Coupled ${vs[0].cargo.colorName.toLowerCase()} ${CARGO_NAMES[vs[0].cargo.type].toLowerCase()}`);
-      else toast(`Coupled ${vs.length} wagons`);
-      refreshGoal();
+      const st = (loco.stats ||= { spills: 0, hardHits: 0 });
+      if (spill) st.spills++; else if (hard) st.hardHits++;
+      let msg;
+      if (spill) msg = 'Spill! Tankers need a gentle touch, under 8 km/h';
+      else if (hard) msg = `Ouch! Hard coupling at ${Math.round(impact * 3.6)} km/h`;
+      else if (vs.length === 1) msg = `Coupled ${vs[0].cargo.colorName.toLowerCase()} ${CARGO_NAMES[vs[0].cargo.type].toLowerCase()}`;
+      else msg = `Coupled ${vs.length} wagons`;
+      const tank = spill ? pair.find((v) => v.cargo?.type === 'tank') : null;
+      playerFx(loco, { k: 'couple', impact, spill, hard, msg, tank: tank?.idx ?? -1 });
     },
-    onUncouple: () => { audio.switchClick(); haptic('medium'); refreshGoal(); },
-    onBuffer: (speed) => { audio.bump(); haptic('heavy'); shake(Math.min(0.6, speed * 0.12)); if (speed > 2) toast('Buffer stop!'); },
+    onUncouple: (loco) => playerFx(loco, { k: 'uncouple' }),
+    onBuffer: (speed, loco) => playerFx(loco, { k: 'buffer', speed }),
+    onBlocked: (speed, loco, other) => {
+      playerFx(loco, { k: 'blocked', speed, other: other.player });
+      if (speed > 1) playerFx(other, { k: 'blocked', speed, other: loco.player, hitBy: true });
+    },
   });
   state.trains = trains;
   layout.net.onSwitchThrown = () => audio.switchClick();
 
-  // Loco in the middle of the yard heading east
-  const mid = layout.yard.mMid;
-  trains.addLoco(mid.id, mid.length / 2 + rng.float(-25, 25), 1);
+  // Loco in the middle of the yard heading east. In multiplayer the others start on the yard
+  // bypass and out on the passing loops.
+  const players = cfg.players || 1;
+  const y = layout.yard;
+  const mid = y.mMidE || y.mMid;
+  trains.addLoco(mid.id, mid.length / 2 + rng.float(-25, 25), 1, PLAYER_COLORS[0]);
+  const spots = [];
+  if (y.bypass) spots.push([y.bypass, y.bypass.length * 0.45, -1]);
+  for (const f of layout.features) if (f.kind === 'passing') spots.push([f.seg, f.seg.length / 2, 1]);
+  spots.push([y.mW, y.mW.length / 2, 1]);
+  for (const seg of [...(layout.loopSegs || [])].sort((a, b) => b.length - a.length)) spots.push([seg, seg.length / 2, 1]);
+  for (let p = 1; p < players; p++) {
+    const [seg, s, dir] = spots[p - 1];
+    trains.addLoco(seg.id, s, dir, PLAYER_COLORS[p]);
+  }
+  trains.loco = trains.locos[mySlot] || trains.locos[0];
+  if (players > 1) for (const l of trains.locos) if (l !== trains.loco) l.mesh.add(nameTag(l.player));
 
   // Cargo: N wagons for the order, plus decoys that must be left behind
   const combos = [];
@@ -163,7 +190,11 @@ function buildGame(cfg) {
   const cargos = combos.slice(0, N).map((c, i) => ({ ...c, id: i }));
   const decoys = combos.slice(N, N + cfg.decoys).map((c, i) => ({ ...c, id: N + i, decoy: true }));
   state.target = rng.shuffle([...cargos]);
-  const pool = rng.shuffle([...cargos, ...decoys]);
+  // Race: one copy of the order for each player, mixed in together. Any copy will do.
+  const copies = cfg.mode === 'race' ? players : 1;
+  const all = [...cargos];
+  for (let k = 1; k < copies; k++) all.push(...cargos.map((c) => ({ ...c, id: c.id + 100 * k })));
+  const pool = rng.shuffle([...all, ...decoys]);
 
   // Some cuts start out at the industries along the line
   const spurs = rng.shuffle([...(layout.spurs || [])]);
@@ -218,6 +249,45 @@ function buildGame(cfg) {
   cam.pos.copy(cam.target).add(new THREE.Vector3(0, 40, 60));
   buildTargetStrip();
   refreshGoal();
+}
+
+// A floating "P2" tag over the other players' locos.
+function nameTag(player) {
+  const c = document.createElement('canvas'); c.width = 128; c.height = 64;
+  const g = c.getContext('2d');
+  g.fillStyle = PLAYER_COLORS[player];
+  g.beginPath(); g.roundRect(8, 6, 112, 52, 26); g.fill();
+  g.lineWidth = 5; g.strokeStyle = '#fff'; g.stroke();
+  g.fillStyle = '#fff'; g.font = 'bold 34px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(`P${player + 1}`, 64, 33);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
+  sp.scale.set(5, 2.5, 1); sp.position.set(0, 8, 0); sp.renderOrder = 10;
+  return sp;
+}
+
+// Feedback for something that happened to a loco: shown here if it is ours, sent on if it is a guest's.
+function playerFx(loco, fx) {
+  if (loco === G.trains.loco) applyFx(fx);
+  else if (mp?.role === 'host') mp.sendToPlayer(loco.player, { t: 'fx', fx });
+}
+function applyFx(fx) {
+  if (fx.k === 'couple') {
+    G.couplings++;
+    audio.clank(Math.min(1.6, 0.55 + fx.impact / 4));
+    haptic(fx.hard || fx.spill ? 'heavy' : 'medium');
+    if (fx.spill) { G.spills++; shake(0.6); spillBurst(G.trains.vehicles[fx.tank]); }
+    else if (fx.hard) { G.hardHits++; shake(0.5); }
+    toast(fx.msg);
+    refreshGoal();
+  } else if (fx.k === 'uncouple') {
+    audio.switchClick(); haptic('medium'); refreshGoal();
+  } else if (fx.k === 'buffer') {
+    audio.bump(); haptic('heavy'); shake(Math.min(0.6, fx.speed * 0.12)); if (fx.speed > 2) toast('Buffer stop!');
+  } else if (fx.k === 'blocked') {
+    audio.bump(); haptic('heavy'); shake(Math.min(0.6, fx.speed * 0.12));
+    toast(fx.hitBy ? `P${fx.other + 1} bumped into you` : `Blocked by P${fx.other + 1}'s train`);
+  }
 }
 
 // ---------------- camera ----------------
@@ -365,6 +435,14 @@ function toggleSwitch(sw) {
   sw.state ^= 1;
   audio.switchClick();
   haptic('light');
+  if (mp?.role === 'guest') {
+    mp.guest.send({ t: 'sw', id: sw.id, st: sw.state });
+    mp.pendingSw.set(sw.id, performance.now() + 900);
+  }
+}
+function doUncouple(i) {
+  if (mp?.role === 'guest') mp.guest.send({ t: 'unc', i });
+  else G.trains.uncouple(i);
 }
 
 // ---------------- throttle lever ----------------
@@ -400,7 +478,11 @@ setSoundIcon();
 const setViewIcon = () => ($('btnView').style.backgroundImage = cam.mode === 'yard' ? ICONS.train : ICONS.eye);
 setViewIcon();
 $('btnMap').style.backgroundImage = ICONS.map;
-$('btnHorn').addEventListener('pointerdown', () => { audio.unlock(); audio.horn(); haptic('light'); });
+$('btnHorn').addEventListener('pointerdown', () => {
+  audio.unlock(); audio.horn(); haptic('light');
+  if (mp?.role === 'guest') mp.guest.send({ t: 'horn' });
+  else if (mp?.role === 'host' && started) mp.host.broadcast({ t: 'horn', p: 0 });
+});
 $('btnSound').addEventListener('click', () => { audio.unlock(); audio.setEnabled(!audio.enabled); setSoundIcon(); });
 $('btnView').addEventListener('click', () => { cam.mode = cam.mode === 'yard' ? 'follow' : 'yard'; cam.transition = 1.2; setViewIcon(); haptic('light'); });
 let mapShown = false;
@@ -449,8 +531,11 @@ function renderLevels() {
 
 function openMenu() {
   paused = true;
+  if (mp) setLever(0);
   renderLevels();
-  $('btnResume').classList.toggle('hidden', !started || G?.won);
+  $('btnResume').classList.toggle('hidden', !started || (G?.won && !mp));
+  $('btnLeave').classList.toggle('hidden', !mp);
+  $('btnTogether').classList.toggle('hidden', !!mp);
   $('menu').classList.remove('hidden');
 }
 function closeOverlays() { $('menu').classList.add('hidden'); $('win').classList.add('hidden'); }
@@ -458,6 +543,7 @@ function closeOverlays() { $('menu').classList.add('hidden'); $('win').classList
 const sameCfg = (a, b) => a && b && a.mode === b.mode && a.level === b.level && (a.mode === 'campaign' || a.N === b.N);
 function startConfig(cfg) {
   audio.unlock();
+  if (mp) { leaveMp(); started = false; }
   closeOverlays();
   if (!started && G && sameCfg(G.cfg, cfg)) {
     begin();
@@ -470,6 +556,7 @@ function startConfig(cfg) {
     begin();
   }, 40);
 }
+let introTimers = [];
 function begin() {
   started = true; paused = false;
   G.startTime = performance.now();
@@ -478,16 +565,21 @@ function begin() {
   const c = G.cfg;
   const intro = [];
   if (c.mode === 'campaign') intro.push(`Level ${c.level}`);
+  if (c.mode === 'coop') intro.push(`Co-op: you are P${G.mySlot + 1}. Build one train together; any loco can deliver it`);
+  if (c.mode === 'race') intro.push(`Race: you are P${G.mySlot + 1}. First to deliver the order wins`);
+  if (mp) intro.push('Use the yard bypass and passing loops to get round each other');
   if (c.remote) intro.push('Some wagons wait out at the industries: check the map');
   if (c.decoys) intro.push(`Leave the ${c.decoys} extra wagon${c.decoys > 1 ? 's' : ''} behind`);
   if (c.fragile) intro.push('Tankers are fragile: couple them below 8 km/h');
-  intro.forEach((m, i) => setTimeout(() => toast(m), 900 + i * 2600 + (store.get('shunt.hinted2') ? 0 : 7000)));
+  introTimers.forEach(clearTimeout);
+  introTimers = intro.map((m, i) => setTimeout(() => toast(m), 900 + i * 2600 + (store.get('shunt.hinted2') ? 0 : 7000)));
   store.set('shunt.hinted2', '1');
 }
 $('btnCampaign').addEventListener('click', () => startConfig(levelConfig(progress.unlocked())));
 $('btnPlay').addEventListener('click', () => startConfig(quickConfig(difficulty, (Math.random() * 1e9) | 0)));
 $('btnAgain').addEventListener('click', () => {
   const c = G.cfg;
+  if (mp) { if (mp.role === 'host') hostStartRound(); return; }
   startConfig(c.mode === 'campaign' ? levelConfig(c.level + 1) : quickConfig(difficulty, (Math.random() * 1e9) | 0));
 });
 $('btnRetry').addEventListener('click', () => {
@@ -529,6 +621,15 @@ function buildTargetStrip() {
   }
 }
 
+const sameCargo = (a, b) => a.type === b.type && a.color === b.color;
+function progressOf(loco) {
+  const con = G.trains.consist(loco);
+  if (con.both) return { n: 0, complete: false };
+  let n = 0;
+  while (n < con.list.length && n < G.N && sameCargo(con.list[n].cargo, G.target[n])) n++;
+  return { n, complete: n === G.N && con.list.length === G.N };
+}
+
 function refreshGoal() {
   if (!G) return;
   const con = G.trains.consist();
@@ -552,7 +653,7 @@ function refreshGoal() {
     add(null);
     let ok = true;
     list.forEach((v, i) => {
-      const good = ok && G.target[i] === v.cargo;
+      const good = ok && sameCargo(G.target[i], v.cargo);
       if (!good) ok = false;
       add(v, good ? 'ok' : 'bad');
     });
@@ -562,11 +663,16 @@ function refreshGoal() {
   // mark target progress
   const timgs = $('target').querySelectorAll('img:not(.loco)');
   timgs.forEach((img, i) => {
-    const good = !con.both && list[i] && list.slice(0, i + 1).every((v, j) => v.cargo === G.target[j]);
+    const good = !con.both && list[i] && list.slice(0, i + 1).every((v, j) => sameCargo(v.cargo, G.target[j]));
     img.classList.toggle('ok', !!good);
   });
-  const complete = !con.both && list.length === G.N && list.every((v, i) => v.cargo === G.target[i]);
+  const complete = !con.both && list.length === G.N && list.every((v, i) => sameCargo(v.cargo, G.target[i]));
   if (G.won) return;
+  if (mp) {
+    // the host decides when the signals go green and who has won; here we only coach
+    if (complete) $('goalnote').textContent = 'Train complete! Pull it out onto the main line, loco in front.';
+    return;
+  }
   if (complete && G.stage !== 'depart') {
     G.stage = 'depart';
     G.signals.setGreen(true);
@@ -604,9 +710,35 @@ function win() {
     $('winStats').textContent = bits.join(' · ');
     $('winTip').textContent = stars < 3 ? (G.spills ? 'Tip: creep into tankers slowly.' : `Tip: finish within ${G.par} moves for 3 stars. A move is each change of direction.`) : '';
     $('btnAgain').textContent = c.mode === 'campaign' ? 'Next level' : 'New layout';
+    $('btnAgain').classList.remove('hidden');
+    $('btnRetry').classList.remove('hidden');
     $('win').classList.remove('hidden');
     paused = true;
   }, 2200);
+}
+
+// Multiplayer finish: the host announces it, everyone shows it.
+function mpWin(winner, elapsed) {
+  if (G.won) return;
+  G.won = true;
+  G.winner = winner;
+  G.elapsed = elapsed;
+  const me = winner === G.mySlot;
+  const race = G.cfg.mode === 'race';
+  audio.horn(1.2);
+  haptic('heavy');
+  setTimeout(() => {
+    if (!race || me) audio.jingle();
+    $('winTitle').textContent = race ? (me ? 'You win!' : `P${winner + 1} wins!`) : 'Train delivered!';
+    $('stars').innerHTML = race ? `<span style="color:${PLAYER_COLORS[winner]}">●</span>` : '★★★';
+    $('winStats').textContent = race ? `${fmtTime(elapsed)} · delivered by P${winner + 1}` : `Team time ${fmtTime(elapsed)} · delivered by P${winner + 1}`;
+    $('winTip').textContent = mp?.role === 'host' ? '' : 'Waiting for the host to start the next round.';
+    $('btnAgain').textContent = 'Next round';
+    $('btnAgain').classList.toggle('hidden', mp?.role !== 'host');
+    $('btnRetry').classList.add('hidden');
+    $('win').classList.remove('hidden');
+    paused = true;
+  }, 1800);
 }
 
 function spillBurst(v) {
@@ -677,9 +809,10 @@ function updateHud(now) {
   $('speed').querySelector('b').textContent = Math.round(Math.abs(trains.v) * 3.6);
   const el = G.won ? G.elapsed : (now - G.startTime) / 1000;
   if (!G.won) G.elapsed = el;
-  $('timer').textContent = (G.cfg.mode === 'campaign' ? `L${G.cfg.level} · ` : '') + fmtTime(el);
-  $('moves').textContent = `${G.moves}/${G.par} moves`;
-  $('moves').classList.toggle('over', G.moves > G.par);
+  const label = { campaign: `L${G.cfg.level} · `, coop: 'Co-op · ', race: 'Race · ' }[G.cfg.mode] || '';
+  $('timer').textContent = label + fmtTime(el);
+  $('moves').textContent = mp ? `${G.moves} moves` : `${G.moves}/${G.par} moves`;
+  $('moves').classList.toggle('over', !mp && G.moves > G.par);
 
   // next switch ahead
   const dir = throttle !== 0 ? Math.sign(throttle) : trains.lastDir;
@@ -703,7 +836,7 @@ function updateHud(now) {
   lastSwKey = key;
 
   // uncouple chips
-  const show = Math.abs(trains.v) < 0.8 && !paused;
+  const show = Math.abs(trains.v) < 0.8 && !paused && !G.won;
   const cs = show ? trains.couplings() : [];
   let used = 0;
   for (const c of cs) {
@@ -716,7 +849,7 @@ function updateHud(now) {
       chip.textContent = '✂';
       chip.addEventListener('pointerdown', (e) => {
         e.stopPropagation();
-        G.trains.uncouple(Number(chip.dataset.index));
+        doUncouple(Number(chip.dataset.index));
       });
       chipsEl.appendChild(chip);
       chipPool.push(chip);
@@ -756,13 +889,17 @@ function frame(now) {
     if (keys.has('ArrowUp') || keys.has('w')) setLever(clamp(throttle + dt * 0.8, -1, 1));
     if (keys.has('ArrowDown') || keys.has('s')) setLever(clamp(throttle - dt * 0.8, -1, 1));
     const t = now / 1000;
-    if (!paused) {
-      G.trains.update(dt, throttle);
+    const live = !paused || (mp && started && G.cfg.round);
+    if (live) {
+      // A multiplayer world never pauses: the host keeps simulating for everyone.
+      const th = paused ? 0 : throttle;
+      if (mp?.role === 'guest') { G.trains.loco.throttle = th; G.trains.extrapolate(dt); guestTick(now, th); }
+      else { G.trains.update(dt, th); if (mp) hostTick(now); }
       if (Math.abs(G.trains.v) > 0.4) {
         const d = Math.sign(G.trains.v);
         if (d !== G.lastMove) { G.lastMove = d; if (!G.won) G.moves++; }
       }
-      checkDeparture();
+      if (!mp) checkDeparture();
       updateHud(now);
       if (mapShown) minimap.draw(G.trains, mapBig);
       audio.update(dt, G.trains.v, throttle, G.trains.locoInTunnel());
@@ -780,11 +917,270 @@ function frame(now) {
   renderer.render(scene, camera);
 }
 
+// ---------------- multiplayer ----------------
+// mp: null in single player, else { role: 'host' | 'guest', ... }. The host's phone runs the one
+// true simulation; guests send their lever, switch taps and uncouples, and draw the host's snapshots.
+let mp = null;
+let mpMode = store.get('shunt.mpmode') || 'coop';
+let scanner = null;
+const SNAP_MS = 66;
+
+function showMp(view) {
+  for (const v of ['mpHome', 'mpHostView', 'mpJoinView']) $(v).classList.toggle('hidden', v !== view);
+  $('menu').classList.add('hidden');
+  $('win').classList.add('hidden');
+  $('mp').classList.remove('hidden');
+}
+function mpStatus(id, msg, err = false) { const el = $(id); el.textContent = msg; el.classList.toggle('err', err); }
+function playerChips(el, slots, mine) {
+  el.innerHTML = slots.map((slot, i) => `<span><i style="background:${PLAYER_COLORS[i]}"></i>P${i + 1}${slot === mine ? ' (you)' : ''}</span>`).join('');
+}
+
+function leaveMp() {
+  scanner?.stop(); scanner = null;
+  if (!mp) return;
+  const m = mp;
+  mp = null;
+  if (m.role === 'host') m.host.close(); else m.guest.close();
+  $('scoreboard').classList.add('hidden');
+  if (G?.cfg?.round) { started = false; G.won = true; }
+}
+
+$('btnTogether').addEventListener('click', () => { audio.unlock(); showMp('mpHome'); });
+document.querySelectorAll('.mpBack').forEach((b) => b.addEventListener('click', () => {
+  leaveMp();
+  $('mp').classList.add('hidden');
+  openMenu();
+}));
+$('btnLeave').addEventListener('click', () => { leaveMp(); openMenu(); });
+document.querySelectorAll('.modes button').forEach((b) => {
+  b.classList.toggle('sel', b.dataset.mode === mpMode);
+  b.addEventListener('click', () => {
+    mpMode = b.dataset.mode;
+    store.set('shunt.mpmode', mpMode);
+    document.querySelectorAll('.modes button').forEach((x) => x.classList.toggle('sel', x === b));
+    if (mp?.role === 'host') mp.mode = mpMode;
+  });
+});
+
+// ---- host ----
+$('btnHost').addEventListener('click', hostLobby);
+function hostLobby() {
+  leaveMp();
+  showMp('mpHostView');
+  const host = new Host();
+  mp = { role: 'host', host, mode: mpMode, round: 0, order: [0], sendToPlayer(p, m) { const slot = this.order[p]; if (slot) host.send(slot, m); } };
+  const c = $('qr'); c.getContext('2d').clearRect(0, 0, c.width, c.height);
+  $('roomCode').textContent = '·····';
+  mpStatus('mpHostStatus', 'Opening a room…');
+  const render = () => {
+    const slots = host.players.map((p) => p.slot).sort();
+    playerChips($('mpPlayers'), slots, 0);
+    $('btnMpStart').disabled = slots.length < 2;
+    $('btnMpStart').textContent = slots.length < 2 ? 'Waiting for players…' : `Start with ${slots.length} players`;
+  };
+  render();
+  host.on('ready', (code) => {
+    drawQR($('qr'), joinLink(code));
+    $('roomCode').textContent = code;
+    mpStatus('mpHostStatus', `On the other phones: Play together, then Join, and scan this code. Up to ${MAX_PLAYERS} players.`);
+  });
+  host.on('lobby', render);
+  host.on('error', (msg) => mpStatus('mpHostStatus', msg, true));
+  host.on('join', () => { audio.switchClick(); haptic('medium'); });
+  host.on('leave', (p) => {
+    const i = mp?.order.indexOf(p.slot);
+    if (started && G?.cfg?.round && i > 0) { G.trains.locos[i].throttle = 0; toast(`P${i + 1} left the game`); }
+  });
+  host.on('message', onHostMessage);
+  host.open();
+}
+$('btnMpStart').addEventListener('click', () => { audio.unlock(); hostStartRound(); });
+
+function hostStartRound() {
+  const host = mp.host;
+  const slots = host.players.map((p) => p.slot).sort();
+  if (slots.length < 2) { toast('Everyone else has left'); return; }
+  host.locked = true;
+  mp.order = slots;
+  mp.round++;
+  const cfg = { ...mpConfig(mp.mode, slots.length, (Math.random() * 1e9) | 0), round: mp.round };
+  slots.forEach((slot, i) => { if (slot) host.send(slot, { t: 'start', cfg, you: i }); });
+  startMp(cfg, 0);
+}
+
+function onHostMessage(p, m) {
+  if (mp?.role !== 'host') return;
+  const i = mp.order.indexOf(p.slot);
+  if (!G?.cfg?.round || i < 1) return;
+  const loco = G.trains.locos[i];
+  if (!loco) return;
+  if (m.t === 'in') loco.throttle = clamp(Number(m.th) || 0, -1, 1);
+  else if (m.t === 'sw') {
+    const sw = G.layout.net.switches[m.id];
+    if (sw && !G.trains.isLocked(sw)) { if (sw.state !== m.st) { sw.state = m.st ? 1 : 0; audio.switchClick(); } }
+  } else if (m.t === 'unc') {
+    if (Math.abs(loco.v) < 0.8) G.trains.uncouple(Number(m.i), loco);
+  } else if (m.t === 'horn') {
+    audio.horn();
+    mp.host.broadcast({ t: 'horn', p: i });
+  }
+}
+
+function hostTick(now) {
+  const tr = G.trains;
+  const prog = tr.locos.map((l) => progressOf(l));
+  const green = prog.some((p) => p.complete);
+  if (green !== !!G.sigGreen) {
+    G.sigGreen = green; G.signals.setGreen(green);
+    if (green) { audio.jingle(); toast(G.cfg.mode === 'race' ? 'Someone has a complete train!' : 'Train complete! Signals are green'); }
+  }
+  if (!G.won) {
+    tr.locos.forEach((l, i) => {
+      if (G.won || !prog[i].complete || !tr.allOn(['main'], l) || !tr.locoLeading(l)) return;
+      const el = (performance.now() - G.startTime) / 1000;
+      mp.host.broadcast({ t: 'win', w: i, el, r: G.cfg.round });
+      mpWin(i, el);
+    });
+  }
+  updateScoreboard(prog.map((p) => p.n));
+  if (now - (mp.lastSnap || 0) >= SNAP_MS) {
+    mp.lastSnap = now;
+    mp.host.broadcast({
+      t: 's', r: G.cfg.round, ...tr.snapshot(),
+      sw: G.layout.net.switches.map((s) => s.state), sig: green ? 1 : 0, pr: prog.map((p) => p.n),
+    });
+  }
+}
+
+function updateScoreboard(pr) {
+  const el = $('scoreboard');
+  const show = G.cfg.mode === 'race';
+  el.classList.toggle('hidden', !show);
+  if (!show) return;
+  const key = pr.join(',');
+  if (el.dataset.key === key) return;
+  el.dataset.key = key;
+  el.innerHTML = pr.map((n, i) => `<span><i style="background:${PLAYER_COLORS[i]}"></i>${i === G.mySlot ? 'You' : `P${i + 1}`} ${n}/${G.N}</span>`).join('');
+}
+
+// ---- guest ----
+$('btnJoin').addEventListener('click', () => joinLobby());
+$('btnCodeGo').addEventListener('click', () => {
+  const code = parseCode($('codeInput').value);
+  if (!code) { mpStatus('mpJoinStatus', 'Codes are 5 letters and digits.', true); return; }
+  connectTo(code);
+});
+$('codeInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btnCodeGo').click(); });
+
+function joinLobby(code) {
+  leaveMp();
+  showMp('mpJoinView');
+  $('mpGuestPlayers').innerHTML = '';
+  mpStatus('mpJoinStatus', '');
+  if (code) { $('codeInput').value = code; connectTo(code); return; }
+  $('scanNote').textContent = 'Starting camera…';
+  scanner = new Scanner($('scanVideo'), (text) => {
+    const c = parseCode(text);
+    if (!c) return false;
+    haptic('medium');
+    $('codeInput').value = c;
+    connectTo(c);
+    return true;
+  });
+  scanner.start()
+    .then(() => { if (scanner?.running) $('scanNote').textContent = 'Looking for a code…'; })
+    .catch((e) => { $('scanNote').textContent = e?.name === 'NotAllowedError' ? 'Camera blocked: type the code instead' : 'No camera: type the code instead'; });
+}
+
+function connectTo(code) {
+  scanner?.stop(); scanner = null;
+  $('scanNote').textContent = `Code ${code}`;
+  if (mp) { const m = mp; mp = null; m.role === 'host' ? m.host.close() : m.guest.close(); }
+  const guest = new Guest();
+  mp = { role: 'guest', guest, code, pendingSw: new Map(), lastIn: 0, lastTh: 0, me: -1 };
+  mpStatus('mpJoinStatus', `Joining ${code}…`);
+  guest.on('open', () => mpStatus('mpJoinStatus', 'Connected! Waiting for the host to start…'));
+  guest.on('message', onGuestMessage);
+  guest.on('error', (msg) => { if (mp?.guest === guest) mpStatus('mpJoinStatus', msg, true); });
+  guest.on('lost', () => { if (mp?.guest === guest) hostGone(); });
+  guest.join(code);
+}
+
+function hostGone() {
+  const inGame = started && G?.cfg?.round;
+  leaveMp();
+  introTimers.forEach(clearTimeout);
+  if (inGame) { toast('The host has left the game'); setTimeout(openMenu, 1800); }
+  else mpStatus('mpJoinStatus', 'The host closed the game.', true);
+}
+
+function onGuestMessage(m) {
+  if (!mp || mp.role !== 'guest') return;
+  if (m.t === 'hello') mp.slot = m.slot;
+  else if (m.t === 'lobby') playerChips($('mpGuestPlayers'), [...m.slots].sort(), mp.slot);
+  else if (m.t === 'full') { mpStatus('mpJoinStatus', m.why, true); }
+  else if (m.t === 'start') { mp.me = m.you; startMp(m.cfg, m.you); }
+  else if (m.t === 'bye') hostGone();
+  else if (!G?.cfg?.round) return;
+  else if (m.t === 's' && m.r === G.cfg.round && G.built) applySnap(m);
+  else if (m.t === 'fx' && G.built) applyFx(m.fx);
+  else if (m.t === 'win' && m.r === G.cfg.round) mpWin(m.w, m.el);
+  else if (m.t === 'horn' && m.p !== G.mySlot) audio.horn();
+}
+
+function applySnap(m) {
+  const tr = G.trains;
+  const changed = tr.applySnapshot(m);
+  tr.syncMeshes();
+  const now = performance.now();
+  G.layout.net.switches.forEach((sw, i) => {
+    if ((mp.pendingSw.get(i) || 0) > now) return;
+    if (sw.state !== m.sw[i]) { sw.state = m.sw[i]; audio.switchClick(); }
+  });
+  if (!!m.sig !== !!G.sigGreen) { G.sigGreen = !!m.sig; G.signals.setGreen(G.sigGreen); if (G.sigGreen) audio.jingle(); }
+  updateScoreboard(m.pr);
+  if (changed) refreshGoal();
+}
+
+function guestTick(now, th) {
+  if (th !== mp.lastTh || now - mp.lastIn > 250) {
+    mp.lastTh = th; mp.lastIn = now;
+    mp.guest.send({ t: 'in', th: Math.round(th * 100) / 100 });
+  }
+}
+
+function startMp(cfg, me) {
+  audio.unlock();
+  scanner?.stop(); scanner = null;
+  $('mp').classList.add('hidden');
+  closeOverlays();
+  $('loading').classList.remove('hidden');
+  started = false;
+  if (G) G.built = false;
+  setTimeout(() => {
+    buildGame(cfg, me);
+    G.built = true;
+    $('loading').classList.add('hidden');
+    $('btnRetry').classList.remove('hidden');
+    $('btnAgain').classList.remove('hidden');
+    begin();
+  }, 40);
+}
+
+// Opened from a scanned shunt://join/CODE link (Android camera app) or a ?join=CODE web link.
+const joinFromUrl = (url) => { const c = parseCode(url); if (c && mp?.code !== c) joinLobby(c); return !!c; };
+try {
+  App.addListener('appUrlOpen', (e) => joinFromUrl(e.url))?.catch?.(() => {});
+  App.getLaunchUrl?.()?.then((r) => r?.url && joinFromUrl(r.url))?.catch?.(() => {});
+} catch { /* not running in the app */ }
+
 // boot: build a world behind the menu
 const params = new URLSearchParams(location.search);
 if (params.get('seed')) buildGame(quickConfig(difficulty, Number(params.get('seed'))));
 else buildGame(params.get('level') ? levelConfig(Number(params.get('level'))) : levelConfig(progress.unlocked()));
 renderLevels();
 if (params.has('play')) startConfig(G.cfg);
+if (params.get('join')) joinFromUrl(`join/${params.get('join')}`);
 requestAnimationFrame(frame);
-window.__shunt = { get G() { return G; }, setLever, toggleSwitch, cam };
+window.__shunt = { get G() { return G; }, get mp() { return mp; }, genWorld, buildGame, mpConfig, setLever, toggleSwitch, cam, hostLobby, connectTo };

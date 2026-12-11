@@ -109,7 +109,9 @@ function resample(curve, t0, t1, step = 1) {
   return out;
 }
 
-export function generateLayout(rng) {
+// opts.bypass (multiplayer): a second running line through the yard, so two locos can pass.
+// It is the first east siding carried on past its old buffer and back onto the yard main.
+export function generateLayout(rng, opts = {}) {
   const YX = 175; // yard main straight half length
   const SWX = 125; // ladder switch positions
   for (let attempt = 0; attempt < 40; attempt++) {
@@ -126,9 +128,26 @@ export function generateLayout(rng) {
     const swW = net.addSwitch([mW, 1], [mMid, 0], [west.firstLead, 0]);
 
     // East ladder: 2 sidings on -z, dead-ending towards the west.
-    const eEnds = [rng.float(-60, -35), rng.float(-45, -20)];
+    const eEnds = opts.bypass ? [-60, rng.float(-45, -25), rng.float(-25, -5)] : [rng.float(-60, -35), rng.float(-45, -20)];
     const east = buildLadder(net, SWX, Math.PI, eEnds);
-    const swE = net.addSwitch([mE, 0], [mMid, 1], [east.firstLead, 0]);
+    let mMidE = mMid, bypass = null;
+    if (opts.bypass) {
+      // Carry the first east siding on west and curve it back up onto the yard main.
+      bypass = east.sidings.shift();
+      const end = bypass.points[bypass.points.length - 1];
+      const g = TURNOUT_R * (1 - Math.cos(TURNOUT_A));
+      const t = new Turtle(end.x, end.z, Math.PI);
+      t.arc(TURNOUT_R, -TURNOUT_A).straight((TRACK_SPACING - 2 * g) / Math.sin(TURNOUT_A)).arc(TURNOUT_R, TURNOUT_A);
+      const xj = Math.round(t.x);
+      const idx = xj + SWX; // mMid points are 1 m apart from x = -SWX
+      t.pts[t.pts.length - 1] = mMid.points[idx].clone();
+      bypass.points = [...bypass.points, ...t.pts.slice(1)];
+      bypass.kind = 'yard';
+      bypass.recompute();
+      mMidE = net.splitAt(mMid, [idx])[1];
+    }
+    const swE = net.addSwitch([mE, 0], [mMidE, 1], [east.firstLead, 0]);
+    if (bypass) net.addSwitch([mMid, 1], [mMidE, 0], [bypass, 1]);
 
     // Main loop: around the south, with wide corners.
     const R1 = rng.float(85, 120), R2 = rng.float(85, 120), D = rng.float(400, 500);
@@ -183,7 +202,7 @@ export function generateLayout(rng) {
     return {
       net,
       loop,
-      yard: { mW, mMid, mE, mE2, YX, SWX },
+      yard: { mW, mMid, mMidE, mE, mE2, bypass, YX, SWX },
       extraLand: [balloonCenter],
       sidings: [...west.sidings, ...east.sidings],
       ellipse: { ax, az, cx: 0, cz: -az + 20 },
@@ -218,7 +237,10 @@ function offsetTrack(P, from, to, side, rampIn, rampOut) {
 }
 const smooth = (t) => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
 
-export function addLineFeatures(layout, rng, { spurs = 0, passing = 0 }, terrain) {
+export function addLineFeatures(layout, rng, { spurs = 0, passing = 0, players = 1 }, terrain) {
+  // Multiplayer wants more, shorter loops (a loco and a few wagons) so they fit between tunnels.
+  const multi = players > 1;
+  const [pMin, pMax, pMargin, gap] = multi ? [110, 140, 12, 45] : [120, 160, 25, 70];
   const net = layout.net;
   const loopSeg = layout.loop;
   const P = loopSeg.points, F = loopSeg.flags || [], N = P.length;
@@ -248,7 +270,7 @@ export function addLineFeatures(layout, rng, { spurs = 0, passing = 0 }, terrain
   const freeRange = (a, b, m) => {
     if (a < 110 || b > N - 110) return false;
     for (let i = a - m; i <= b + m; i++) if (F[i]) return false;
-    return !taken.some(([x, y]) => a < y + 70 && b > x - 70);
+    return !taken.some(([x, y]) => a < y + gap && b > x - gap);
   };
 
   const feats = [];
@@ -257,9 +279,9 @@ export function addLineFeatures(layout, rng, { spurs = 0, passing = 0 }, terrain
     for (let tries = 0; tries < 400; tries++) {
       const side = rng.chance(0.5) ? 1 : -1;
       if (kind === 'passing') {
-        const len = rng.int(120, 160);
+        const len = rng.int(pMin, pMax);
         const lo = rng.int(110, N - 110 - len), hi = lo + len;
-        if (!freeRange(lo, hi, 25)) continue;
+        if (!freeRange(lo, hi, pMargin)) continue;
         const pts = offsetTrack(P, lo, hi, side, true, true);
         if (!clearOf(pts, lo - 15, hi + 15)) continue;
         if (feats.some((f) => near(f.pts, pts))) continue;

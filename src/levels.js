@@ -44,3 +44,11 @@ export const progress = {
     store.set('shunt.progress', JSON.stringify(p));
   },
 };
+
+// Multiplayer. Co-op: one long shared order, more wagons out at the industries so it pays to
+// split up. Race: everyone builds the same short order; the yard holds one copy per player.
+export function mpConfig(mode, players, seed) {
+  const base = { level: 0, seed, players, bypass: true, spurs: 2, passing: 2, fragile: true };
+  if (mode === 'race') return { ...base, mode: 'race', N: players > 2 ? 4 : 5, decoys: 1, remote: 2 };
+  return { ...base, mode: 'coop', N: Math.min(9, 6 + players), decoys: 2, remote: 2 };
+}
