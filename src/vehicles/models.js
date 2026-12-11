@@ -62,20 +62,24 @@ function chassis(g, len, wheels) {
   }
 }
 
-export function makeLoco() {
+// Player colours: loco bodies in multiplayer, and the dots on the map.
+export const PLAYER_COLORS = ['#d9442f', '#2f6fd9', '#2c9e4b', '#8a45cf'];
+
+export function makeLoco(bodyHex = PLAYER_COLORS[0]) {
   const g = new THREE.Group();
   const wheels = [];
   const len = 11.4;
   chassis(g, len, wheels);
-  const body = mat('#d9442f');
+  const body = mat(bodyHex);
+  const grille = '#' + new THREE.Color(bodyHex).multiplyScalar(0.55).getHexString();
   const cream = mat('#f3e7c9');
   const glass = mat('#1d2b38', { emissive: '#0b1218' });
   // long hood (front = +x)
   g.add(box(6.2, 2.0, 2.0, body, 1.9, 2.45, 0));
   g.add(box(6.25, 0.25, 2.05, cream, 1.9, 2.0, 0));
   // grilles
-  for (let i = 0; i < 5; i++) g.add(box(0.5, 1.2, 0.05, mat('#7a2a1d'), -0.2 + i * 1.05, 2.6, 1.02));
-  for (let i = 0; i < 5; i++) g.add(box(0.5, 1.2, 0.05, mat('#7a2a1d'), -0.2 + i * 1.05, 2.6, -1.02));
+  for (let i = 0; i < 5; i++) g.add(box(0.5, 1.2, 0.05, mat(grille), -0.2 + i * 1.05, 2.6, 1.02));
+  for (let i = 0; i < 5; i++) g.add(box(0.5, 1.2, 0.05, mat(grille), -0.2 + i * 1.05, 2.6, -1.02));
   // cab
   g.add(box(3.0, 3.2, 2.7, body, -2.85, 3.05, 0));
   g.add(box(3.3, 0.25, 2.95, mat('#e9e3d6'), -2.85, 4.75, 0));

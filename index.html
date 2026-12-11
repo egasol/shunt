@@ -46,6 +46,7 @@
       </div>
 
       <div id="chips"></div>
+      <div id="scoreboard" class="hidden"></div>
       <div id="toast"></div>
     </div>
 
@@ -55,6 +56,8 @@
         <p class="tag">Build the train. Mind the order.</p>
         <button id="btnCampaign" class="primary">Start level 1</button>
         <button id="btnResume" class="secondary hidden">Resume</button>
+        <button id="btnTogether" class="primary together">Play together</button>
+        <button id="btnLeave" class="secondary hidden">Leave multiplayer game</button>
         <button id="btnSound" class="secondary">Sound: on</button>
         <div id="levels" class="levels"></div>
         <div class="sub">Quick play: a random layout</div>
@@ -90,6 +93,44 @@
         <button id="btnAgain" class="primary">Next level</button>
         <button id="btnRetry" class="secondary">Retry</button>
         <button id="btnLook" class="secondary">Keep driving</button>
+      </div>
+    </div>
+
+    <div id="mp" class="overlay hidden">
+      <div class="card mpcard">
+        <h2>Play together</h2>
+        <div id="mpHome">
+          <p class="tag">Two to four phones, all online. One hosts, the others scan the code.</p>
+          <button id="btnHost" class="primary">Host a game</button>
+          <button id="btnJoin" class="primary alt">Join a game</button>
+          <div><button class="secondary mpBack">Back</button></div>
+        </div>
+        <div id="mpHostView" class="hidden mpcols">
+          <div class="qrbox">
+            <canvas id="qr" width="232" height="232"></canvas>
+            <div id="roomCode" class="code">·····</div>
+          </div>
+          <div class="mpside">
+            <div class="diff modes">
+              <button data-mode="coop" class="sel">Co-op<small>One long train together</small></button>
+              <button data-mode="race">Race<small>First to deliver wins</small></button>
+            </div>
+            <div id="mpPlayers" class="players"></div>
+            <p id="mpHostStatus" class="mpstatus">Opening a room…</p>
+            <button id="btnMpStart" class="primary" disabled>Start</button>
+            <button class="secondary mpBack">Cancel</button>
+          </div>
+        </div>
+        <div id="mpJoinView" class="hidden mpcols">
+          <div class="scan"><video id="scanVideo" playsinline muted></video><div class="frame"></div><div id="scanNote">Starting camera…</div></div>
+          <div class="mpside">
+            <p class="tag">Point the camera at the host's code, or type it.</p>
+            <div class="coderow"><input id="codeInput" maxlength="5" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false" /><button id="btnCodeGo" class="primary">Join</button></div>
+            <p id="mpJoinStatus" class="mpstatus"></p>
+            <div id="mpGuestPlayers" class="players"></div>
+            <button class="secondary mpBack">Cancel</button>
+          </div>
+        </div>
       </div>
     </div>
 

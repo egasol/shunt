@@ -1,3 +1,5 @@
+import { PLAYER_COLORS } from '../vehicles/models.js';
+
 // Top-down map of the track, the train and the wagons.
 export class Minimap {
   constructor(canvas) {
@@ -70,8 +72,13 @@ export class Minimap {
       g.lineWidth = 1.2;
       g.beginPath(); g.arc(X(p.x), Z(p.z), r, 0, 7); g.fill(); g.stroke();
     }
-    const lp = trains.loco.mesh.position;
-    g.fillStyle = '#fff'; g.strokeStyle = '#d9442f'; g.lineWidth = 2.5;
-    g.beginPath(); g.arc(X(lp.x), Z(lp.z), r + 2.5, 0, 7); g.fill(); g.stroke();
+    // every loco in its player's colour; ours drawn last and biggest
+    const locos = [...trains.locos.filter((l) => l !== trains.loco), trains.loco];
+    for (const l of locos) {
+      const lp = l.mesh.position;
+      const own = l === trains.loco;
+      g.fillStyle = own ? '#fff' : PLAYER_COLORS[l.player]; g.strokeStyle = own ? PLAYER_COLORS[l.player] : '#fff'; g.lineWidth = own ? 2.5 : 1.5;
+      g.beginPath(); g.arc(X(lp.x), Z(lp.z), own ? r + 2.5 : r + 1.5, 0, 7); g.fill(); g.stroke();
+    }
   }
 }
