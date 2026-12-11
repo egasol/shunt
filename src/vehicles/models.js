@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getAsset, recolor } from '../assets.js';
 
 export const CARGO_TYPES = ['box', 'tank', 'hopper', 'container'];
 export const CARGO_NAMES = { box: 'Box car', tank: 'Tanker', hopper: 'Coal hopper', container: 'Container' };
@@ -62,10 +63,11 @@ function chassis(g, len, wheels) {
   }
 }
 
-// Player colours: loco bodies in multiplayer, and the dots on the map.
-export const PLAYER_COLORS = ['#d9442f', '#2f6fd9', '#2c9e4b', '#8a45cf'];
+// Player colours: loco bodies in multiplayer, and the dots on the map. P1 keeps the kit's orange.
+export const PLAYER_COLORS = ['#f2a33a', '#2f6fd9', '#2c9e4b', '#8a45cf'];
 
 export function makeLoco(bodyHex = PLAYER_COLORS[0]) {
+  if (getAsset('train-diesel-a')) return kitLoco(bodyHex);
   const g = new THREE.Group();
   const wheels = [];
   const len = 11.4;
@@ -134,6 +136,7 @@ function makeStripes() {
 }
 
 export function makeWagon(type, colorHex) {
+  if (getAsset(KIT_WAGON[type])) return kitWagon(type, colorHex);
   const g = new THREE.Group();
   const wheels = [];
   const len = 9.2;
@@ -198,4 +201,100 @@ export function makeWagon(type, colorHex) {
   }
   g.traverse((o) => { if (o.isMesh) o.castShadow = true; });
   return { mesh: g, wheels, len };
+}
+
+// ---------- Kenney Train Kit (CC0) ----------
+// Kit models face +z, are ~2.5 units long and sit on y = 0. We scale them up to
+// the game's gauge, stretch the bodies a little along their length (the kit is
+// toy-proportioned) and keep the bogies unstretched so the wheels stay round.
+const KIT_S = 2.3;
+const KIT_WAGON = {
+  box: 'train-carriage-container-blue',
+  tank: 'train-carriage-tank',
+  hopper: 'train-carriage-coal',
+  container: 'train-carriage-flatbed',
+};
+let kitMat = null;
+const kitMaterial = () => (kitMat ||= new THREE.MeshLambertMaterial({ vertexColors: true }));
+const kitCache = new Map();
+const cached = (k, fn) => { if (!kitCache.has(k)) kitCache.set(k, fn()); return kitCache.get(k); };
+
+function centeredZ(key, geo) {
+  return cached('cz:' + key, () => {
+    geo.computeBoundingBox();
+    const cz = (geo.boundingBox.min.z + geo.boundingBox.max.z) / 2;
+    const g = geo.clone(); g.translate(0, 0, -cz);
+    return { geo: g, cz };
+  });
+}
+
+// meshes: [{ geo, sx, sy, sz, y }] in kit units. Returns {mesh, wheels, len, bogie}.
+function kitBuild(name, stretch, pieces) {
+  const a = getAsset(name);
+  const g = new THREE.Group();
+  const inner = new THREE.Group();
+  inner.rotation.y = Math.PI / 2; // kit +z -> game +x
+  inner.scale.setScalar(KIT_S);
+  g.add(inner);
+  const m = kitMaterial();
+  for (const p of pieces) {
+    const mesh = new THREE.Mesh(p.geo, m);
+    mesh.scale.set(p.sx ?? 1, p.sy ?? 1, (p.sz ?? 1) * stretch);
+    mesh.position.y = p.y ?? 0;
+    inner.add(mesh);
+  }
+  let bogie = 0;
+  for (const [k, geo] of Object.entries(a.parts)) {
+    if (!k.startsWith('wheel')) continue;
+    const c = centeredZ(name + k, geo);
+    const w = new THREE.Mesh(c.geo, m);
+    w.position.z = c.cz * stretch;
+    inner.add(w);
+    bogie = Math.max(bogie, Math.abs(c.cz) * stretch * KIT_S);
+  }
+  g.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+  const len = (a.box.max.z - a.box.min.z) * stretch * KIT_S + 0.35;
+  return { mesh: g, wheels: [], len, bogie };
+}
+
+const saturated = (h) => h.s > 0.4 && h.l > 0.1;
+
+function kitLoco(hex) {
+  const a = getAsset('train-diesel-a');
+  const stretch = 1.45;
+  const body = hex === PLAYER_COLORS[0] ? a.parts.body : cached('loco:' + hex, () => recolor(a.parts.body, saturated, hex));
+  const v = kitBuild('train-diesel-a', stretch, [{ geo: body }]);
+  // exhaust stack sits on the long hood (front, +x)
+  v.stackPos = new THREE.Vector3(0.55 * stretch * KIT_S, 1.75 * KIT_S, 0);
+  return v;
+}
+
+function kitWagon(type, hex) {
+  const name = KIT_WAGON[type];
+  const a = getAsset(name);
+  const stretch = 1.25;
+  const pieces = [];
+  if (type === 'box') {
+    // flatbed base + the kit container made taller into a box car
+    const box = cached('box:' + hex, () => recolor(a.parts.cargo, saturated, hex));
+    pieces.push({ geo: a.parts.body }, { geo: box, sy: 1.22, y: -0.1 });
+  } else if (type === 'tank') {
+    pieces.push({ geo: cached('tank:' + hex, () => recolor(a.parts.body, saturated, hex)) });
+  } else if (type === 'hopper') {
+    // paint the hopper walls, keep the frame and the coal load
+    const body = cached('hopper:' + hex, () => recolor(a.parts.body, (h, y) => y > 0.62 && h.l > 0.12, hex));
+    pieces.push({ geo: body }, { geo: a.parts.cargo });
+  } else {
+    // flatbed carrying a shorter shipping container between the stakes
+    const cont = getAsset('train-carriage-container-blue');
+    const c = cached('cont:' + hex, () => recolor(cont.parts.cargo, saturated, hex));
+    pieces.push({ geo: a.parts.body }, { geo: c, sx: 0.92, sy: 0.9, sz: 0.8, y: 0.15 });
+  }
+  return kitBuild(name, stretch, pieces);
+}
+
+// Length of one wagon on the track (all cargo types share it).
+export function wagonLength() {
+  const a = getAsset(KIT_WAGON.tank);
+  return a ? (a.box.max.z - a.box.min.z) * 1.25 * KIT_S + 0.35 : 9.2;
 }
