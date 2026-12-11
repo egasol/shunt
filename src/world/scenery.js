@@ -63,7 +63,7 @@ export function buildVegetation(rng, terrain) {
       const f = forest(x / 220, z / 220) + forest(x / 60, z / 60) * 0.3;
       if (!k.test(h, sl, f)) continue;
       if (Math.abs(x) < YX + 25 && z > -40 && z < 45) continue;
-      const nt = terrain.nearTrack(x, z, 11);
+      const nt = terrain.nearTrack(x, z, k.geo === kinds[3].geo ? 9 : 14);
       if (nt && nt.item.flag !== 1) continue; // allow trees above tunnels
       const sc = rng.float(k.scale[0], k.scale[1]);
       p.set(x, h - 0.25, z);

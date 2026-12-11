@@ -72,6 +72,33 @@ export class TrackNetwork {
     return seg;
   }
 
+  // Split `seg` at point indices (ascending, exclusive of ends). The original segment object
+  // becomes the first piece (keeping its start link); its end link moves to the last piece.
+  // Pieces share the boundary point objects. Returns the pieces in order; their joins are left
+  // unlinked so the caller can put a switch or a plain link there.
+  splitAt(seg, indices) {
+    const pts = seg.points, flags = seg.flags;
+    const cuts = [0, ...indices, pts.length - 1];
+    const endKey = key(seg.id, 1);
+    const endLink = this.ends.get(endKey);
+    this.ends.delete(endKey);
+    const pieces = [];
+    for (let c = 0; c < cuts.length - 1; c++) {
+      const a = cuts[c], b = cuts[c + 1];
+      const p = pts.slice(a, b + 1);
+      const piece = c === 0 ? seg : this.addSegment(p, seg.kind);
+      if (c === 0) { seg.points = p; seg.recompute(); }
+      piece.flags = flags ? flags.slice(a, b + 1) : null;
+      piece.loopOffset = a;
+      pieces.push(piece);
+    }
+    if (endLink) {
+      const last = pieces[pieces.length - 1];
+      if (endLink.type === 'link') this.link(last, 1, this.segments[endLink.seg], endLink.end);
+    }
+    return pieces;
+  }
+
   link(a, aEnd, b, bEnd) {
     this.ends.set(key(a.id, aEnd), { type: 'link', seg: b.id, end: bEnd });
     this.ends.set(key(b.id, bEnd), { type: 'link', seg: a.id, end: aEnd });

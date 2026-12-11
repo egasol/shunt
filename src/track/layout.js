@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { TrackNetwork } from './network.js';
+import { TrackNetwork, Segment } from './network.js';
 
 const V = (x, z) => new THREE.Vector3(x, 0, z);
 
@@ -116,7 +116,9 @@ export function generateLayout(rng) {
     const net = new TrackNetwork();
     const mW = net.addSegment(new Turtle(-YX, 0, 0).straight(YX - SWX).pts, 'yard');
     const mMid = net.addSegment(new Turtle(-SWX, 0, 0).straight(2 * SWX).pts, 'yard');
-    const mE = net.addSegment(new Turtle(SWX, 0, 0).straight(YX - SWX).pts, 'yard');
+    const BX = (SWX + YX) / 2;
+    const mE = net.addSegment(new Turtle(SWX, 0, 0).straight(BX - SWX).pts, 'yard');
+    const mE2 = net.addSegment(new Turtle(BX, 0, 0).straight(YX - BX).pts, 'yard');
 
     // West ladder: 3 sidings on +z, dead-ending towards the east.
     const wEnds = [rng.float(35, 60), rng.float(20, 45), rng.float(5, 30)];
@@ -163,17 +165,150 @@ export function generateLayout(rng) {
     if (clash) continue;
 
     const loop = net.addSegment(loopPts, 'main');
-    net.link(mE, 1, loop, 0);
+    net.link(mE2, 1, loop, 0);
+
+    // Reversing (balloon) loop north of the east end: drive in, come back facing the other way.
+    const spurT = new Turtle(BX, 0, 0).arc(50, Math.PI / 2).straight(18);
+    const spur = net.addSegment(spurT.pts, 'lead');
+    const R = 38, beta = Math.PI / 3;
+    const bT = new Turtle(spurT.x, spurT.z, spurT.a).arc(R, -beta).arc(R, Math.PI + 2 * beta).arc(R, -beta);
+    bT.pts[bT.pts.length - 1].set(spurT.x, 0, spurT.z);
+    const balloon = net.addSegment(bT.pts, 'balloon');
+    net.addSwitch([mE, 1], [mE2, 0], [spur, 0]);
+    net.addSwitch([spur, 1], [balloon, 0], [balloon, 1]);
+    const balloonCenter = { x: spurT.x, z: spurT.z + R * 1.6, r: R + 30 };
     net.link(loop, 1, mW, 0);
 
     net.computeSwitchSides();
     return {
       net,
       loop,
-      yard: { mW, mMid, mE, YX, SWX },
+      yard: { mW, mMid, mE, mE2, YX, SWX },
+      extraLand: [balloonCenter],
       sidings: [...west.sidings, ...east.sidings],
       ellipse: { ax, az, cx: 0, cz: -az + 20 },
     };
   }
   throw new Error('layout generation failed');
+}
+
+// ---------------------------------------------------------------------------
+// Line-side features, added once the main loop has heights and tunnel/bridge flags:
+// industry spurs (dead-end sidings beside the main line) and passing loops.
+// They run parallel to the main line, so they inherit its gentle grades.
+const FEATURE_OFFSET = 6;
+const RAMP = 40;
+
+function offsetTrack(P, from, to, side, rampIn, rampOut) {
+  const step = from <= to ? 1 : -1;
+  const out = [];
+  const n = Math.abs(to - from);
+  for (let j = 0; j <= n; j++) {
+    const i = from + j * step;
+    const a = P[Math.max(0, i - 1)], b = P[Math.min(P.length - 1, i + 1)];
+    let tx = b.x - a.x, tz = b.z - a.z;
+    const L = Math.hypot(tx, tz) || 1; tx /= L; tz /= L;
+    let r = 1;
+    if (rampIn) r = Math.min(r, smooth(j / RAMP));
+    if (rampOut) r = Math.min(r, smooth((n - j) / RAMP));
+    const o = FEATURE_OFFSET * side * r;
+    out.push(new THREE.Vector3(P[i].x - tz * o, P[i].y, P[i].z + tx * o));
+  }
+  return out;
+}
+const smooth = (t) => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
+
+export function addLineFeatures(layout, rng, { spurs = 0, passing = 0 }, terrain) {
+  const net = layout.net;
+  const loopSeg = layout.loop;
+  const P = loopSeg.points, F = loopSeg.flags || [], N = P.length;
+  // keep an unsplit copy of the main loop for terrain & structures
+  const path = new Segment(-1, P.slice(), 'main');
+  path.flags = F.slice();
+  layout.loop = path;
+  layout.loopSegs = [loopSeg];
+  layout.spurs = [];
+  layout.features = [];
+  if (!spurs && !passing) return;
+
+  const others = [];
+  for (const s of net.segments) if (s !== loopSeg) for (const p of s.points) others.push(p);
+  const taken = [];
+  const clearOf = (pts, lo, hi) => {
+    for (const q of pts) {
+      for (const o of others) if ((o.x - q.x) ** 2 + (o.z - q.z) ** 2 < 144) return false;
+      for (let i = 0; i < N; i += 2) {
+        if (i >= lo && i <= hi) continue;
+        if ((P[i].x - q.x) ** 2 + (P[i].z - q.z) ** 2 < 144) return false;
+      }
+    }
+    return true;
+  };
+  const near = (A, B) => A.some((q) => B.some((p) => (p.x - q.x) ** 2 + (p.z - q.z) ** 2 < 196));
+  const freeRange = (a, b, m) => {
+    if (a < 110 || b > N - 110) return false;
+    for (let i = a - m; i <= b + m; i++) if (F[i]) return false;
+    return !taken.some(([x, y]) => a < y + 70 && b > x - 70);
+  };
+
+  const feats = [];
+  const want = [...Array(passing).fill('passing'), ...Array(spurs).fill('spur')];
+  for (const kind of want) {
+    for (let tries = 0; tries < 400; tries++) {
+      const side = rng.chance(0.5) ? 1 : -1;
+      if (kind === 'passing') {
+        const len = rng.int(120, 160);
+        const lo = rng.int(110, N - 110 - len), hi = lo + len;
+        if (!freeRange(lo, hi, 25)) continue;
+        const pts = offsetTrack(P, lo, hi, side, true, true);
+        if (!clearOf(pts, lo - 15, hi + 15)) continue;
+        if (feats.some((f) => near(f.pts, pts))) continue;
+        taken.push([lo, hi]);
+        feats.push({ kind, lo, hi, side, pts });
+        others.push(...pts);
+      } else {
+        // a spur that branches off and curves away from the main line
+        const k = rng.int(150, N - 150);
+        const dir = rng.chance(0.5) ? -1 : 1;
+        if (!freeRange(k - 30, k + 30, 0)) continue;
+        const a = P[Math.max(0, k - 1)], b = P[Math.min(N - 1, k + 1)];
+        let head = Math.atan2(b.z - a.z, b.x - a.x);
+        if (dir < 0) head += Math.PI;
+        const t = new Turtle(P[k].x, P[k].z, head);
+        t.arc(45, side * 0.34).straight(rng.float(14, 24)).arc(60, -side * 0.18).straight(rng.float(45, 70));
+        const h = P[k].y;
+        const pts = t.pts.map((p) => new THREE.Vector3(p.x, h, p.z));
+        pts[0] = P[k].clone();
+        if (!clearOf(pts, k - 45, k + 45)) continue;
+        if (feats.some((f) => near(f.pts, pts))) continue;
+        if (terrain && pts.some((p) => { const n = terrain.natural(p.x, p.z); return n < 0.8 || Math.abs(n - h) > 14; })) continue;
+        taken.push([k - 30, k + 30]);
+        feats.push({ kind, k, dir, side, pts });
+        others.push(...pts);
+      }
+      break;
+    }
+  }
+  if (!feats.length) return;
+
+  const cuts = [...new Set(feats.flatMap((f) => (f.kind === 'passing' ? [f.lo, f.hi] : [f.k])))].sort((a, b) => a - b);
+  const pieces = net.splitAt(loopSeg, cuts);
+  layout.loopSegs = pieces;
+  const starting = (i) => pieces.find((p) => p.loopOffset === i);
+  const ending = (i) => pieces[pieces.indexOf(starting(i)) - 1];
+  for (const f of feats) {
+    if (f.kind === 'passing') {
+      const seg = net.addSegment(f.pts, 'passing');
+      net.addSwitch([ending(f.lo), 1], [starting(f.lo), 0], [seg, 0]);
+      net.addSwitch([starting(f.hi), 0], [ending(f.hi), 1], [seg, 1]);
+      layout.features.push({ kind: 'passing', seg, side: f.side });
+    } else {
+      const seg = net.addSegment(f.pts, 'spur');
+      if (f.dir > 0) net.addSwitch([ending(f.k), 1], [starting(f.k), 0], [seg, 0]);
+      else net.addSwitch([starting(f.k), 0], [ending(f.k), 1], [seg, 0]);
+      layout.spurs.push(seg);
+      layout.features.push({ kind: 'spur', seg, side: f.side });
+    }
+  }
+  net.computeSwitchSides();
 }

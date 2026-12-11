@@ -3,6 +3,9 @@ import { clamp, lerp, smoothstep } from '../rng.js';
 import { FLAG_BRIDGE, FLAG_TUNNEL } from '../track/network.js';
 
 export const SEA_LEVEL = 0;
+export const PORTAL_IN = 7; // portal sits this many metres inside the tunnel run
+export const ROOF_LEAD = 6; // the hill is raised to full roof height this far in front of the portal
+export const SLOT_LEN = 15; // length of the stone-lined cutting dug into the hill in front of a portal
 
 function distToPolyline(x, z, pts) {
   let best = Infinity, bi = 0;
@@ -87,6 +90,7 @@ export class Terrain {
     this.lake = { x: this.river[0].x, z: this.river[0].z, r: rng.float(28, 40) };
 
     this._buildTrackHeights();
+    layout.afterHeights?.(this);
     this._buildHeightfield();
   }
 
@@ -121,7 +125,8 @@ export class Terrain {
   // Natural terrain before track earthworks.
   natural(x, z) {
     const r = this._islandR(x, z) + this.fbm(this.nCoast, x, z, 3, 1 / 260) * 0.16;
-    const land = smoothstep(1.08, 0.86, r);
+    let land = smoothstep(1.08, 0.86, r);
+    for (const e of this.layout.extraLand || []) land = Math.max(land, smoothstep(e.r + 90, e.r + 10, Math.hypot(x - e.x, z - e.z)));
     let h = 6 + this.fbm(this.nHill, x, z, 4, 1 / 320) * 21;
     const ridge = 1 - Math.abs(this.fbm(this.nRidge, x, z, 3, 1 / 420));
     h += Math.pow(ridge, 3) * 24;
@@ -174,10 +179,20 @@ export class Terrain {
       const e = Math.min(i, N - 1 - i);
       h[i] = lerp(this.yardH, Math.max(h[i], 4.5), smoothstep(20, 140, e));
     }
-    const g = 0.05;
-    for (let pass = 0; pass < 3; pass++) {
-      for (let i = 1; i < N; i++) h[i] = clamp(h[i], h[i - 1] - g, h[i - 1] + g);
-      for (let i = N - 2; i >= 0; i--) h[i] = clamp(h[i], h[i + 1] - g, h[i + 1] + g);
+    // Grade limit (per metre of horizontal distance). Pin both ends to the yard first so the
+    // constraints are always solvable, then relax forwards/backwards until consistent.
+    const g = 0.045;
+    const dxz = [0];
+    for (let i = 1; i < N; i++) dxz.push(dxz[i - 1] + Math.hypot(P[i].x - P[i - 1].x, P[i].z - P[i - 1].z));
+    const total = dxz[N - 1];
+    for (let i = 0; i < N; i++) {
+      const e = Math.min(dxz[i], total - dxz[i]) * g * 0.95;
+      h[i] = clamp(h[i], this.yardH - e, this.yardH + e);
+    }
+    h = box(h, 6); // gentle vertical curves
+    for (let pass = 0; pass < 6; pass++) {
+      for (let i = 1; i < N; i++) { const m = g * (dxz[i] - dxz[i - 1]); h[i] = clamp(h[i], h[i - 1] - m, h[i - 1] + m); }
+      for (let i = N - 2; i >= 0; i--) { const m = g * (dxz[i + 1] - dxz[i]); h[i] = clamp(h[i], h[i + 1] - m, h[i + 1] + m); }
     }
     h[0] = this.yardH; h[N - 1] = this.yardH;
     P.forEach((p, i) => (p.y = h[i]));
@@ -211,10 +226,21 @@ export class Terrain {
   _buildHeightfield() {
     const { net } = this.layout;
     const hash = new SpatialHash(16);
-    for (const seg of net.segments) {
+    const segs = [this.layout.loop, ...net.segments.filter((s) => s.kind !== 'main')];
+    for (const seg of segs) {
+      const isLoop = seg === this.layout.loop;
       for (let i = 0; i < seg.points.length; i++) {
         const p = seg.points[i];
-        hash.add({ x: p.x, z: p.z, h: p.y, flag: seg.flags ? seg.flags[i] : 0 });
+        let flag = seg.flags ? seg.flags[i] : 0;
+        // The hill reaches full roof height ROOF_LEAD m in front of each portal, so the 4 m grid's
+        // sloped triangles never sit over the tube. The cutting in front is carved out in the shader.
+        const lead = PORTAL_IN - ROOF_LEAD;
+        if (isLoop && flag === FLAG_TUNNEL && this.tunnels.some(([a, b]) => i >= a && i <= b && (i - a < lead || b - i < lead))) flag = 0;
+        // samples around a portal (the cutting in front, a few metres behind the facade) cap the hill
+        // so it never rises above the facade and walls, which would leave the cutting's edge open
+        const portal = isLoop && this.tunnels.some(([a, b]) =>
+          (i >= a + PORTAL_IN - SLOT_LEN - 3 && i <= a + PORTAL_IN + 6) || (i >= b - PORTAL_IN - 6 && i <= b - PORTAL_IN + SLOT_LEN + 3));
+        hash.add({ x: p.x, z: p.z, h: p.y, flag, portal });
       }
     }
     this.trackHash = hash;
@@ -238,6 +264,7 @@ export class Terrain {
             h = lerp(h, target, w);
           }
         }
+        if (near && near.item.portal) h = Math.min(h, lerp(near.item.h + 11.5, h, smoothstep(10, 22, near.d)));
         H[j * (n + 1) + i] = h;
       }
     }
@@ -253,6 +280,13 @@ export class Terrain {
     // match the triangulation used by the mesh
     if (u + v <= 1) return a + (b - a) * u + (c - a) * v;
     return d + (c - d) * (1 - u) + (b - d) * (1 - v);
+  }
+
+  setPortals(boxes, halfW) {
+    const u = this.portalUniforms;
+    boxes.slice(0, u.uBoxes.value.length).forEach((m, i) => u.uBoxes.value[i].copy(m));
+    u.uBoxCount.value = Math.min(boxes.length, u.uBoxes.value.length);
+    if (halfW) u.uBoxHalfW.value = halfW;
   }
 
   slope(x, z) {
@@ -310,6 +344,36 @@ export class Terrain {
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geo.computeVertexNormals();
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+    // Tunnel mouths: a heightfield can't have holes, so the fragment shader discards the terrain
+    // inside oriented boxes laid along the cutting in front of each portal. Each box is a world→box
+    // matrix; its unused bottom row carries the box bounds (yMin, yMax, zMin, zMax).
+    const MAXB = 24;
+    this.portalUniforms = {
+      uBoxes: { value: Array.from({ length: MAXB }, () => new THREE.Matrix4()) },
+      uBoxCount: { value: 0 },
+      uBoxHalfW: { value: 3.85 },
+    };
+    const inject = (sh) => {
+      Object.assign(sh.uniforms, this.portalUniforms);
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vWorldP;')
+        .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWorldP = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', `#include <common>
+          varying vec3 vWorldP;
+          uniform mat4 uBoxes[${MAXB}];
+          uniform int uBoxCount;
+          uniform float uBoxHalfW;`)
+        .replace('void main() {', `void main() {
+          for (int i = 0; i < ${MAXB}; i++) {
+            if (i >= uBoxCount) break;
+            mat4 m = uBoxes[i];
+            vec3 l = (m * vec4(vWorldP, 1.0)).xyz;
+            vec4 b = vec4(m[0][3], m[1][3], m[2][3], m[3][3]);
+            if (abs(l.x) < uBoxHalfW && l.y > b.x && l.y < b.y && l.z > b.z && l.z < b.w) discard;
+          }`);
+    };
+    mat.onBeforeCompile = inject;
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     mesh.name = 'terrain';
