@@ -56,6 +56,7 @@ export const ICONS = {
   map: svg("<path d='M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2z'/><path d='M9 4v14M15 6v14'/>"),
   soundOn: svg("<path d='M4 9v6h4l5 4V5L8 9H4z'/><path d='M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12'/>"),
   soundOff: svg("<path d='M4 9v6h4l5 4V5L8 9H4z'/><path d='M17 9l5 6M22 9l-5 6'/>"),
+  train: svg("<rect x='5' y='3' width='14' height='14' rx='3'/><path d='M5 11h14M9 21l-2-4M15 21l2-4'/><circle cx='9' cy='14' r='.5'/><circle cx='15' cy='14' r='.5'/>"),
   menu: svg("<path d='M4 7h16M4 12h16M4 17h16'/>"),
   horn: svg("<path d='M2 10.5v3h3l12 6v-15l-12 6H2z'/><path d='M17 9.5h3a2.5 2.5 0 0 1 0 5h-3'/><path d='M7 13.5l1.5 5h2.5l-1-4'/>"),
 };

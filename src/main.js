@@ -110,7 +110,9 @@ function buildGame(cfg) {
   const world = new THREE.Group();
   world.add(terrain.buildMesh());
   world.add(buildTrackMeshes(layout.net, terrain));
-  world.add(buildStructures(layout, terrain));
+  const structures = buildStructures(layout, terrain);
+  world.add(structures);
+  terrain.setPortals(structures.userData.portals, structures.userData.portalSize);
   const markers = buildSwitchMarkers(layout.net);
   world.add(markers.group);
   world.add(buildVegetation(rng, terrain));
@@ -207,6 +209,7 @@ function buildGame(cfg) {
   setLever(0);
   signals.setGreen(false);
   cam.mode = 'follow';
+  cam.transition = 1.5;
   setViewIcon();
   cam.dist = 34; cam.phi = 0.42;
   const fv = trains.forwardVector();
@@ -220,7 +223,7 @@ function buildGame(cfg) {
 // ---------------- camera ----------------
 const cam = {
   mode: 'follow', theta: 0, phi: 0.45, dist: 34, target: new THREE.Vector3(), pos: new THREE.Vector3(), look: new THREE.Vector3(),
-  lastTouch: 0, tunnel: 0, shake: 0,
+  lastTouch: 0, tunnel: 0, shake: 0, transition: 1.2,
   yard: { theta: 0.3, phi: 0.95, dist: 210 },
 };
 function shake(a) { cam.shake = Math.max(cam.shake, a); }
@@ -239,7 +242,8 @@ function updateCamera(dt, now) {
     desired = _w.set(Math.cos(y.phi) * Math.sin(y.theta), Math.sin(y.phi), Math.cos(y.phi) * Math.cos(y.theta)).multiplyScalar(y.dist).add(cam.target);
     look = cam.target;
   } else {
-    cam.target.lerp(_v.set(lp.x, lp.y + 1.5, lp.z), 1 - Math.exp(-dt * 8));
+    _v.set(lp.x, lp.y + 1.5, lp.z);
+    if (cam.transition > 0) cam.target.lerp(_v, 1 - Math.exp(-dt * 8)); else cam.target.copy(_v);
     if (now - cam.lastTouch > 2500 && Math.abs(trains.v) > 1.5) {
       const fv = trains.forwardVector();
       const want = Math.atan2(-fv.x, -fv.z);
@@ -265,9 +269,17 @@ function updateCamera(dt, now) {
     desired = desired.clone().lerp(tp, t);
     look = look.clone().lerp(tl, t);
   }
-  const follow = cam.tunnel > 0.01 ? 1 - Math.exp(-dt * 14) : 1 - Math.exp(-dt * (now - cam.lastTouch < 200 ? 18 : 7));
-  cam.pos.lerp(desired, follow);
-  cam.look.lerp(look, follow);
+  // Rigid follow while driving (smoothing a moving target makes the train judder on screen);
+  // ease only during a change of view.
+  if (cam.transition > 0) {
+    cam.transition -= dt;
+    const follow = 1 - Math.exp(-dt * 6);
+    cam.pos.lerp(desired, follow);
+    cam.look.lerp(look, follow);
+  } else {
+    cam.pos.copy(desired);
+    cam.look.copy(look);
+  }
   camera.position.copy(cam.pos);
   if (cam.shake > 0.001) {
     camera.position.x += (Math.random() - 0.5) * cam.shake;
@@ -382,13 +394,23 @@ lever.addEventListener('pointercancel', () => (leverDrag = false));
 // ---------------- buttons ----------------
 $('btnHorn').style.backgroundImage = ICONS.horn;
 $('btnMenu').style.backgroundImage = ICONS.menu;
-const setSoundIcon = () => ($('btnSound').style.backgroundImage = audio.enabled ? ICONS.soundOn : ICONS.soundOff);
+const setSoundIcon = () => ($('btnSound').textContent = audio.enabled ? 'Sound: on' : 'Sound: off');
 setSoundIcon();
-const setViewIcon = () => ($('btnView').style.backgroundImage = cam.mode === 'yard' ? ICONS.eye : ICONS.map);
+const setViewIcon = () => ($('btnView').style.backgroundImage = cam.mode === 'yard' ? ICONS.train : ICONS.eye);
 setViewIcon();
+$('btnMap').style.backgroundImage = ICONS.map;
 $('btnHorn').addEventListener('pointerdown', () => { audio.unlock(); audio.horn(); haptic('light'); });
 $('btnSound').addEventListener('click', () => { audio.unlock(); audio.setEnabled(!audio.enabled); setSoundIcon(); });
-$('btnView').addEventListener('click', () => { cam.mode = cam.mode === 'yard' ? 'follow' : 'yard'; setViewIcon(); haptic('light'); });
+$('btnView').addEventListener('click', () => { cam.mode = cam.mode === 'yard' ? 'follow' : 'yard'; cam.transition = 1.2; setViewIcon(); haptic('light'); });
+let mapShown = false;
+const setMap = (show) => {
+  mapShown = show;
+  if (!show) { mapBig = false; $('minimap').classList.remove('big'); }
+  $('minimap').classList.toggle('hidden', !show);
+  $('btnMap').classList.toggle('on', show);
+};
+setMap(false);
+$('btnMap').addEventListener('click', () => { setMap(!mapShown); haptic('light'); });
 $('btnMenu').addEventListener('click', () => openMenu());
 
 let nextSwitch = null;
@@ -715,14 +737,19 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'x' && nextSwitch) toggleSwitch(nextSwitch.sw);
   if (e.key === 'h') audio.horn();
   if (e.key === 'v') $('btnView').click();
+  if (e.key === 'm') $('btnMap').click();
 });
 window.addEventListener('keyup', (e) => keys.delete(e.key));
 
 // ---------------- main loop ----------------
 let last = performance.now();
+let dtS = 1 / 60;
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min(0.05, (now - last) / 1000);
+  const rawDt = Math.min(0.05, (now - last) / 1000);
+  // even out uneven frame pacing on phones so motion stays smooth
+  dtS += (rawDt - dtS) * 0.3;
+  const dt = dtS;
   last = now;
   if (G) {
     if (keys.has('ArrowUp') || keys.has('w')) setLever(clamp(throttle + dt * 0.8, -1, 1));
@@ -736,7 +763,7 @@ function frame(now) {
       }
       checkDeparture();
       updateHud(now);
-      minimap.draw(G.trains, mapBig);
+      if (mapShown) minimap.draw(G.trains, mapBig);
       audio.update(dt, G.trains.v, throttle, G.trains.locoInTunnel());
     } else if (!started) {
       cam.theta += dt * 0.05; // gentle menu orbit
@@ -760,4 +787,3 @@ renderLevels();
 if (params.has('play')) startConfig(G.cfg);
 requestAnimationFrame(frame);
 window.__shunt = { get G() { return G; }, setLever, toggleSwitch, cam };
-window.__refresh = refreshGoal; window.__check = checkDeparture;

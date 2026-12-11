@@ -273,6 +273,13 @@ export class Terrain {
     return d + (c - d) * (1 - u) + (b - d) * (1 - v);
   }
 
+  setPortals(list, size) {
+    const u = this.portalUniforms;
+    list.slice(0, u.uPortals.value.length).forEach((m, i) => u.uPortals.value[i].copy(m));
+    u.uPortalCount.value = Math.min(list.length, u.uPortals.value.length);
+    if (size) u.uPortalSize.value.set(size.W - 0.05, size.H, 16);
+  }
+
   slope(x, z) {
     const e = 2;
     const dx = this.height(x + e, z) - this.height(x - e, z);
@@ -328,6 +335,32 @@ export class Terrain {
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geo.computeVertexNormals();
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+    // Tunnel mouths: a heightfield can't have holes, so the fragment shader discards terrain
+    // inside a box behind each portal opening. That way you look straight into the tube.
+    const MAXP = 12;
+    this.portalUniforms = {
+      uPortals: { value: Array.from({ length: MAXP }, () => new THREE.Matrix4()) },
+      uPortalCount: { value: 0 },
+      uPortalSize: { value: new THREE.Vector3(3.8, 7.0, 16) },
+    };
+    mat.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, this.portalUniforms);
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vWorldP;')
+        .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWorldP = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', `#include <common>
+          varying vec3 vWorldP;
+          uniform mat4 uPortals[${MAXP}];
+          uniform int uPortalCount;
+          uniform vec3 uPortalSize;`)
+        .replace('void main() {', `void main() {
+          for (int i = 0; i < ${MAXP}; i++) {
+            if (i >= uPortalCount) break;
+            vec3 l = (uPortals[i] * vec4(vWorldP, 1.0)).xyz;
+            if (abs(l.x) < uPortalSize.x && l.y > -1.2 && l.y < uPortalSize.y && l.z > -0.9 && l.z < uPortalSize.z) discard;
+          }`);
+    };
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     mesh.name = 'terrain';

@@ -163,6 +163,9 @@ export function buildStructures(layout, terrain) {
   }
   archProfile.push([-W, WH], [-W, -0.8]);
 
+  const portals = [];
+  group.userData.portals = portals;
+  group.userData.portalSize = { W, H: WH + W };
   for (const [a, b] of terrain.tunnels) {
     const pts = P.slice(a + PORTAL_IN - 1, b - PORTAL_IN + 2);
     const tube = new THREE.Mesh(extrudeProfile(pts, archProfile, true), stoneDark);
@@ -174,6 +177,11 @@ export function buildStructures(layout, terrain) {
       const tan = loop.tangentAt(s).multiplyScalar(dir);
       portal.rotation.y = Math.atan2(tan.x, tan.z);
       group.add(portal);
+      // frame for cutting the terrain out of the opening: z points into the tunnel
+      const into = tan.clone().negate().setY(0).normalize();
+      const right = new THREE.Vector3(-into.z, 0, into.x);
+      const m = new THREE.Matrix4().makeBasis(right, new THREE.Vector3(0, 1, 0), into).setPosition(portal.position);
+      portals.push(m.invert());
     }
     // tunnel lights
     const lampMat = new THREE.MeshBasicMaterial({ color: '#ffd98a' });
