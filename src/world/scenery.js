@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { getAsset, grade, recolor } from '../assets.js';
+import { detailMaterial, setSurf, SURF } from '../textures.js';
 
 function colored(geo, hex) {
   const g = geo.index ? geo.toNonIndexed() : geo;
@@ -9,7 +10,7 @@ function colored(geo, hex) {
   for (let i = 0; i < arr.length; i += 3) { arr[i] = c.r; arr[i + 1] = c.g; arr[i + 2] = c.b; }
   g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
   g.deleteAttribute('uv');
-  return g;
+  return setSurf(g, SURF.leaf);
 }
 
 function pineGeo() {
@@ -98,8 +99,10 @@ function vegetationKinds() {
 
 export function buildVegetation(rng, terrain) {
   const group = new THREE.Group();
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
-  const kinds = vegetationKinds() || [
+  const kit = vegetationKinds();
+  // Kit models carry smooth normals and a detail pattern; the procedural fallback stays faceted.
+  const mat = kit ? detailMaterial({ scale: 2.5 }) : new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+  const kinds = kit || [
     { geo: pineGeo(), n: 2600, test: (h, sl, f) => h > 6 && h < 48 && sl < 0.65 && f > 0.05, scale: [0.8, 1.5] },
     { geo: roundTreeGeo(), n: 1800, test: (h, sl, f) => h > 2.2 && h < 26 && sl < 0.5 && f > -0.15, scale: [0.8, 1.35] },
     { geo: bushGeo(), n: 1200, test: (h, sl) => h > 1.8 && h < 30 && sl < 0.6, scale: [0.7, 1.6] },
@@ -177,7 +180,7 @@ function kitHouse(rng, roofs) {
   if (!a) return null;
   const key = name + roof;
   if (!houseCache.has(key)) houseCache.set(key, recolor(a.all, (h) => h.h > 0.3 && h.h < 0.5 && h.s > 0.3, roof));
-  houseMat ||= new THREE.MeshLambertMaterial({ vertexColors: true });
+  houseMat ||= detailMaterial({ scale: 1.5 });
   const m = new THREE.Mesh(houseCache.get(key), houseMat);
   m.scale.setScalar(rng.float(6.5, 7.5));
   m.castShadow = true; m.receiveShadow = true;
