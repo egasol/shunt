@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { clamp, lerp, smoothstep } from '../rng.js';
 import { FLAG_BRIDGE, FLAG_TUNNEL } from '../track/network.js';
-import { getTerrainTextures } from '../textures.js';
 
 export const SEA_LEVEL = 0;
 export const PORTAL_IN = 7; // portal sits this many metres inside the tunnel run
@@ -299,69 +298,52 @@ export class Terrain {
 
   nearTrack(x, z, r) { return this.trackHash.nearest(x, z, r); }
 
-  // Smooth-shaded heightfield. Each vertex carries blend weights for five ground layers
-  // (sand, grass, dirt, rock, snow); the fragment shader mixes their tiling textures with
-  // height-based blending, so biome borders are soft and irregular instead of following triangles.
   buildMesh() {
     const n = this.n, w = n + 1, H = this.H;
-    const nv = w * w;
-    const pos = new Float32Array(nv * 3), col = new Float32Array(nv * 3);
-    const splat = new Float32Array(nv * 4), macro = new Float32Array(nv);
-    for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) {
-      const v = j * w + i;
-      pos[v * 3] = this.x0 + i * this.cell; pos[v * 3 + 1] = H[v]; pos[v * 3 + 2] = this.z0 + j * this.cell;
-    }
-    const idx = new Uint32Array(n * n * 6);
+    const tris = n * n * 2;
+    const pos = new Float32Array(tris * 9);
+    const col = new Float32Array(tris * 9);
+    const c = new THREE.Color();
+    const cols = {
+      sandW: new THREE.Color('#c8b37c'), sand: new THREE.Color('#e8d7a0'),
+      grassA: new THREE.Color('#86bd4c'), grassB: new THREE.Color('#5f9c3a'), grassC: new THREE.Color('#a3c95a'),
+      rock: new THREE.Color('#8f8a7e'), rockD: new THREE.Color('#77736a'), snow: new THREE.Color('#f4f6f7'),
+      dirt: new THREE.Color('#a39070'),
+    };
     let o = 0;
-    // same triangulation as height()
+    const va = new THREE.Vector3(), vb = new THREE.Vector3(), vc = new THREE.Vector3(), nrm = new THREE.Vector3();
+    const tri = (i0, j0, i1, j1, i2, j2) => {
+      va.set(this.x0 + i0 * this.cell, H[j0 * w + i0], this.z0 + j0 * this.cell);
+      vb.set(this.x0 + i1 * this.cell, H[j1 * w + i1], this.z0 + j1 * this.cell);
+      vc.set(this.x0 + i2 * this.cell, H[j2 * w + i2], this.z0 + j2 * this.cell);
+      nrm.subVectors(vc, va).cross(vb.clone().sub(va)).normalize();
+      if (nrm.y < 0) nrm.negate();
+      const hy = (va.y + vb.y + vc.y) / 3;
+      const cx = (va.x + vb.x + vc.x) / 3, cz = (va.z + vb.z + vc.z) / 3;
+      const k = this.nColor(cx / 90, cz / 90) * 0.5 + 0.5;
+      if (hy < -0.3) c.copy(cols.sandW);
+      else if (hy < 1.6) c.copy(cols.sand);
+      else if (nrm.y < 0.72) c.copy(cols.rock).lerp(cols.rockD, k);
+      else if (hy > 44 + k * 8) c.copy(cols.snow);
+      else if (nrm.y < 0.86) c.copy(cols.dirt).lerp(cols.grassB, 0.45);
+      else { c.copy(cols.grassA).lerp(cols.grassB, k); c.lerp(cols.grassC, smoothstep(0.65, 1, this.nColor(cx / 25, cz / 25) * 0.5 + 0.5) * 0.6); }
+      const jit = 0.94 + Math.random() * 0.08;
+      c.multiplyScalar(jit);
+      for (const v of [va, vc, vb]) {
+        pos[o] = v.x; pos[o + 1] = v.y; pos[o + 2] = v.z;
+        col[o] = c.r; col[o + 1] = c.g; col[o + 2] = c.b;
+        o += 3;
+      }
+    };
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-      const a = j * w + i, b = a + 1, c = a + w, d = c + 1;
-      idx[o++] = a; idx[o++] = c; idx[o++] = b;
-      idx[o++] = d; idx[o++] = b; idx[o++] = c;
+      tri(i, j, i + 1, j, i, j + 1);
+      tri(i + 1, j + 1, i, j + 1, i + 1, j);
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setIndex(new THREE.BufferAttribute(idx, 1));
-    geo.computeVertexNormals();
-    const nrm = geo.attributes.normal;
-    // a blurred slope, so rock/dirt follow the shape of the hill rather than single triangles
-    const ny = new Float32Array(nv);
-    for (let v = 0; v < nv; v++) ny[v] = nrm.getY(v);
-    const nyS = new Float32Array(nv);
-    for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) {
-      let s = 0, c = 0;
-      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
-        const ii = i + di, jj = j + dj;
-        if (ii < 0 || jj < 0 || ii > n || jj > n) continue;
-        const k = di || dj ? 1 : 2;
-        s += ny[jj * w + ii] * k; c += k;
-      }
-      nyS[j * w + i] = s / c;
-    }
-    const L = [0, 0, 0, 0, 0]; // sand grass dirt rock snow
-    const toward = (k, t) => { for (let q = 0; q < 5; q++) L[q] = L[q] * (1 - t) + (q === k ? t : 0); };
-    for (let v = 0; v < nv; v++) {
-      const x = pos[v * 3], h = pos[v * 3 + 1], z = pos[v * 3 + 2];
-      const k = this.nColor(x / 90, z / 90) * 0.5 + 0.5;
-      const k2 = this.nColor(x / 23 + 40, z / 23 - 17);
-      const sl = nyS[v] + k2 * 0.035;
-      L.fill(0); L[1] = 1;
-      toward(2, smoothstep(0.93, 0.84, sl) * 0.55);
-      toward(3, smoothstep(0.84, 0.7, sl));
-      const snowLine = 44 + k * 8 + k2 * 3;
-      toward(4, smoothstep(snowLine - 3, snowLine + 5, h) * smoothstep(0.66, 0.8, sl));
-      toward(0, smoothstep(2.3, 0.9, h + k2 * 0.5));
-      splat.set([L[0], L[1], L[2], L[3]], v * 4);
-      macro[v] = k;
-      // overall brightness: darker under water
-      const b = lerp(0.82, 1, smoothstep(-1.5, 0, h));
-      col[v * 3] = b; col[v * 3 + 1] = b; col[v * 3 + 2] = b;
-    }
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    geo.setAttribute('splat', new THREE.BufferAttribute(splat, 4));
-    geo.setAttribute('macro', new THREE.BufferAttribute(macro, 1));
-    const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
-    const tex = getTerrainTextures();
+    geo.computeVertexNormals();
+    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
     // Tunnel mouths: a heightfield can't have holes, so the fragment shader discards the terrain
     // inside oriented boxes laid along the cutting in front of each portal. Each box is a world→box
     // matrix; its unused bottom row carries the box bounds (yMin, yMax, zMin, zMax).
@@ -373,31 +355,12 @@ export class Terrain {
     };
     const inject = (sh) => {
       Object.assign(sh.uniforms, this.portalUniforms);
-      sh.uniforms.tSand = { value: tex.sand };
-      sh.uniforms.tGrass = { value: tex.grass };
-      sh.uniforms.tDirt = { value: tex.dirt };
-      sh.uniforms.tRock = { value: tex.rock };
-      sh.uniforms.tSnow = { value: tex.snow };
       sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', `#include <common>
-          attribute vec4 splat;
-          attribute float macro;
-          varying vec3 vWorldP;
-          varying vec3 vWorldN;
-          varying vec4 vSplat;
-          varying float vMacro;`)
-        .replace('#include <worldpos_vertex>', `#include <worldpos_vertex>
-          vWorldP = (modelMatrix * vec4(transformed, 1.0)).xyz;
-          vWorldN = normal;
-          vSplat = splat;
-          vMacro = macro;`);
+        .replace('#include <common>', '#include <common>\nvarying vec3 vWorldP;')
+        .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWorldP = (modelMatrix * vec4(transformed, 1.0)).xyz;');
       sh.fragmentShader = sh.fragmentShader
         .replace('#include <common>', `#include <common>
           varying vec3 vWorldP;
-          varying vec3 vWorldN;
-          varying vec4 vSplat;
-          varying float vMacro;
-          uniform sampler2D tSand, tGrass, tDirt, tRock, tSnow;
           uniform mat4 uBoxes[${MAXB}];
           uniform int uBoxCount;
           uniform float uBoxHalfW;`)
@@ -408,29 +371,6 @@ export class Terrain {
             vec3 l = (m * vec4(vWorldP, 1.0)).xyz;
             vec4 b = vec4(m[0][3], m[1][3], m[2][3], m[3][3]);
             if (abs(l.x) < uBoxHalfW && l.y > b.x && l.y < b.y && l.z > b.z && l.z < b.w) discard;
-          }`)
-        .replace('#include <map_fragment>', `
-          {
-            vec2 uv = vWorldP.xz;
-            vec4 cSand = texture2D(tSand, uv * 0.11);
-            // grass at two scales, rotated against each other, hides the tiling
-            vec4 cGrass = mix(texture2D(tGrass, uv * 0.09), texture2D(tGrass, mat2(0.8, -0.6, 0.6, 0.8) * uv * 0.031), 0.45);
-            cGrass.rgb *= mix(vec3(1.06, 1.04, 0.92), vec3(0.86, 0.96, 0.86), vMacro);
-            vec4 cDirt = texture2D(tDirt, uv * 0.1);
-            vec3 bw = pow(abs(normalize(vWorldN)), vec3(4.0));
-            bw /= bw.x + bw.y + bw.z;
-            vec4 cRock = texture2D(tRock, vWorldP.zy * 0.045) * bw.x + texture2D(tRock, uv * 0.045) * bw.y + texture2D(tRock, vWorldP.xy * 0.045) * bw.z;
-            vec4 cSnow = texture2D(tSnow, uv * 0.06);
-            float w0 = vSplat.x, w1 = vSplat.y, w2 = vSplat.z, w3 = vSplat.w;
-            float w4 = max(0.0, 1.0 - w0 - w1 - w2 - w3);
-            // height blend: where two layers meet, the one whose texture is "higher" wins,
-            // giving ragged natural borders (snow in rock hollows, grass tufts over dirt)
-            float h0 = w0 + cSand.a * 0.6, h1 = w1 + cGrass.a * 0.6, h2 = w2 + cDirt.a * 0.6, h3 = w3 + cRock.a * 0.6, h4 = w4 + cSnow.a * 0.6;
-            float top = max(max(max(h0, h1), max(h2, h3)), h4) - 0.22;
-            float b0 = max(h0 - top, 0.0) * step(0.001, w0), b1 = max(h1 - top, 0.0) * step(0.001, w1), b2 = max(h2 - top, 0.0) * step(0.001, w2);
-            float b3 = max(h3 - top, 0.0) * step(0.001, w3), b4 = max(h4 - top, 0.0) * step(0.001, w4);
-            vec3 ground = (cSand.rgb * b0 + cGrass.rgb * b1 + cDirt.rgb * b2 + cRock.rgb * b3 + cSnow.rgb * b4) / (b0 + b1 + b2 + b3 + b4 + 1e-4);
-            diffuseColor.rgb *= ground;
           }`);
     };
     mat.onBeforeCompile = inject;

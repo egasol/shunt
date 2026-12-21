@@ -4,8 +4,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { roundGeometry } from './round.js';
-import { SURF } from './textures.js';
 
 export const TRAIN_MODELS = [
   'train-diesel-a', 'train-carriage-box', 'train-carriage-tank', 'train-carriage-coal',
@@ -46,33 +44,8 @@ function texSampler(tex) {
   return fn;
 }
 
-// Which detail pattern (see textures.js) a vertex of a given colour gets, per kit.
-const _hs = {};
-function classify(c, kit, part) {
-  c.getHSL(_hs, THREE.SRGBColorSpace);
-  const { h, s, l } = _hs;
-  const green = s > 0.2 && h > 0.15 && h < 0.6;
-  const brown = h < 0.14 && s > 0.15 && l < 0.6;
-  if (kit === 'nature') {
-    if (s > 0.6 && l > 0.42 && !green) return SURF.grain; // petals
-    if (green) return SURF.leaf;
-    if (brown) return SURF.wood;
-    return SURF.stone;
-  }
-  if (kit === 'train') {
-    if (part === 'cargo' && s < 0.2 && l < 0.3) return SURF.stone; // coal load
-    if (brown && s < 0.7) return SURF.wood;
-    return SURF.grain;
-  }
-  // town
-  if (green && h < 0.3) return SURF.leaf;
-  if (h > 0.3 && h < 0.5 && s > 0.3) return SURF.stone; // roof tiles
-  if (brown) return SURF.wood;
-  return SURF.grain;
-}
-
-// Mesh -> non-indexed geometry with position, normal, color, surf, in `root` space.
-function bakeMesh(mesh, rootInv, kit, part) {
+// Mesh -> non-indexed geometry with position, normal, color, in `root` space.
+function bakeMesh(mesh, rootInv) {
   const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
   let g = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
   const m = new THREE.Matrix4().multiplyMatrices(rootInv, mesh.matrixWorld);
@@ -80,7 +53,6 @@ function bakeMesh(mesh, rootInv, kit, part) {
   if (!g.attributes.normal) g.computeVertexNormals();
   const n = g.attributes.position.count;
   const col = new Float32Array(n * 3);
-  const surf = new Float32Array(n * 4);
   const uv = g.attributes.uv;
   const tmp = new THREE.Color();
   const groups = g.groups.length ? g.groups : [{ start: 0, count: n, materialIndex: 0 }];
@@ -91,14 +63,12 @@ function bakeMesh(mesh, rootInv, kit, part) {
       if (sample) sample(uv.getX(i), uv.getY(i), tmp).multiply(mat.color);
       else tmp.copy(mat.color);
       col[i * 3] = tmp.r; col[i * 3 + 1] = tmp.g; col[i * 3 + 2] = tmp.b;
-      surf.set(classify(tmp, kit, part), i * 4);
     }
   }
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', g.attributes.position);
   out.setAttribute('normal', g.attributes.normal);
   out.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  out.setAttribute('surf', new THREE.BufferAttribute(surf, 4));
   return out;
 }
 
@@ -111,20 +81,17 @@ function partName(obj, root) {
   return 'body';
 }
 
-// Rounding per kit: crease angle in degrees (smaller keeps more hard edges).
-const ROUND = { nature: { crease: 58 }, train: { crease: 42 }, town: { crease: 40 } };
-
-function bake(scene, kit) {
+function bake(scene) {
   scene.updateMatrixWorld(true);
   const rootInv = new THREE.Matrix4().copy(scene.matrixWorld).invert();
   const buckets = {};
   scene.traverse((o) => {
     if (!o.isMesh) return;
     const p = partName(o, scene);
-    (buckets[p] ||= []).push(bakeMesh(o, rootInv, kit, p));
+    (buckets[p] ||= []).push(bakeMesh(o, rootInv));
   });
   const parts = {};
-  for (const [k, list] of Object.entries(buckets)) parts[k] = roundGeometry(mergeGeometries(list), { budget: 2, ...ROUND[kit] });
+  for (const [k, list] of Object.entries(buckets)) parts[k] = mergeGeometries(list);
   const all = mergeGeometries(Object.values(parts));
   all.computeBoundingBox();
   return { parts, all, box: all.boundingBox };
@@ -141,7 +108,7 @@ export async function loadAssets(onProgress) {
   await Promise.all(list.map(async ([dir, name]) => {
     try {
       const gltf = await loader.loadAsync(`./models/${dir}/${name}.glb`);
-      assets.set(name, bake(gltf.scene, dir));
+      assets.set(name, bake(gltf.scene));
     } catch (e) {
       console.warn('[assets] failed to load', name, e);
     }

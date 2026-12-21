@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { getAsset, recolor } from '../assets.js';
-import { detailMaterial } from '../textures.js';
 
 export const CARGO_TYPES = ['box', 'tank', 'hopper', 'container'];
 export const CARGO_NAMES = { box: 'Box car', tank: 'Tanker', hopper: 'Coal hopper', container: 'Container' };
@@ -216,7 +215,7 @@ const KIT_WAGON = {
   container: 'train-carriage-flatbed',
 };
 let kitMat = null;
-const kitMaterial = () => (kitMat ||= detailMaterial({ scale: 1.6 }));
+const kitMaterial = () => (kitMat ||= new THREE.MeshLambertMaterial({ vertexColors: true }));
 const kitCache = new Map();
 const cached = (k, fn) => { if (!kitCache.has(k)) kitCache.set(k, fn()); return kitCache.get(k); };
 
