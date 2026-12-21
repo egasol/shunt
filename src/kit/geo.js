@@ -45,14 +45,26 @@ export function prismGeo(w, h, d, ridge = 0) {
   return g;
 }
 
+// Box with every edge chamfered (one flat bevel), the low-poly way to soften a hard block.
+export function chamferBoxGeo(w, h, d, c = 0.12) {
+  c = Math.min(c, w / 2.2, h / 2.2, d / 2.2);
+  const iw = w / 2 - c, ih = h / 2 - c, k = Math.min(c, iw * 0.9, ih * 0.9);
+  const s = new THREE.Shape();
+  s.moveTo(-iw + k, -ih); s.lineTo(iw - k, -ih); s.lineTo(iw, -ih + k); s.lineTo(iw, ih - k);
+  s.lineTo(iw - k, ih); s.lineTo(-iw + k, ih); s.lineTo(-iw, ih - k); s.lineTo(-iw, -ih + k); s.closePath();
+  const g = new THREE.ExtrudeGeometry(s, { depth: d - 2 * c, bevelEnabled: true, bevelThickness: c, bevelSize: c, bevelSegments: 1, curveSegments: 1 });
+  g.translate(0, 0, -(d - 2 * c) / 2);
+  return g;
+}
+
 // Low-poly "pebble": an icosahedron with deterministic jitter.
-export function lumpGeo(r, seed, jitter = 0.22) {
-  const g = new THREE.IcosahedronGeometry(r, 0);
+export function lumpGeo(r, seed, jitter = 0.22, detail = 0) {
+  const g = new THREE.IcosahedronGeometry(r, detail);
   const rnd = mulberry32(seed);
   const pos = g.attributes.position;
   const seen = new Map();
   for (let i = 0; i < pos.count; i++) {
-    const k = `${pos.getX(i).toFixed(3)},${pos.getY(i).toFixed(3)},${pos.getZ(i).toFixed(3)}`;
+    const k = `${Math.round(pos.getX(i) * 1000)},${Math.round(pos.getY(i) * 1000)},${Math.round(pos.getZ(i) * 1000)}`;
     if (!seen.has(k)) seen.set(k, 1 + (rnd() * 2 - 1) * jitter);
     const f = seen.get(k);
     pos.setXYZ(i, pos.getX(i) * f, pos.getY(i) * f, pos.getZ(i) * f);
@@ -68,6 +80,7 @@ export class Kit {
     return this;
   }
   box(hex, w, h, d, o = {}, part) { return this.add(new THREE.BoxGeometry(w, h, d), hex, o, part); }
+  cbox(hex, w, h, d, o = {}, part, c) { return this.add(chamferBoxGeo(w, h, d, c), hex, o, part); }
   // Cylinder / frustum along y by default; axis 'x' or 'z' lays it down.
   cyl(hex, r1, r2, h, seg, o = {}, part, axis = 'y') {
     const g = new THREE.CylinderGeometry(r1, r2, h, seg);
@@ -82,7 +95,7 @@ export class Kit {
     g.rotateY(Math.PI / 4); g.scale(w, h, d); g.translate(0, h / 2, 0);
     return this.add(g, hex, o, part);
   }
-  lump(hex, r, seed, o = {}, part, jitter) { return this.add(lumpGeo(r, seed, jitter), hex, o, part); }
+  lump(hex, r, seed, o = {}, part, jitter, detail) { return this.add(lumpGeo(r, seed, jitter, detail), hex, o, part); }
 
   // -> { parts: { name: geometry }, all, box }
   build() {
