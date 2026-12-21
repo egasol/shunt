@@ -71,7 +71,100 @@ function kitGeo(name, fn, byWidth = false) {
   const sz = a.box.getSize(new THREE.Vector3());
   const k = 1 / (byWidth ? Math.max(sz.x, sz.z) : sz.y);
   g.scale(k, k, k);
+  return natureDetail(name, g);
+}
+
+// ---------- blocky add-ons for the nature kit ----------
+// Extra flat-shaded low-poly bits (leaf clumps, branch stubs, root flares, pebbles, berries)
+// merged into each model, keeping every model under twice its kit triangle count.
+function solid(geo, hex, tf) {
+  const g = (geo.index ? geo.toNonIndexed() : geo);
+  g.deleteAttribute('uv');
+  tf?.(g);
+  g.computeVertexNormals();
+  const c = new THREE.Color(hex), n = g.attributes.position.count, col = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) col.set([c.r, c.g, c.b], i * 3);
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
   return g;
+}
+// bounding box and mean colour of the vertices whose colour passes `test` (sRGB HSL)
+function region(g, test) {
+  const pos = g.attributes.position, col = g.attributes.color;
+  const box = new THREE.Box3(), c = new THREE.Color(), sum = new THREE.Color(0, 0, 0), hsl = {};
+  let n = 0;
+  for (let i = 0; i < pos.count; i++) {
+    c.setRGB(col.getX(i), col.getY(i), col.getZ(i));
+    c.getHSL(hsl, SRGB);
+    if (!test(hsl)) continue;
+    box.expandByPoint(new THREE.Vector3(pos.getX(i), pos.getY(i), pos.getZ(i)));
+    sum.r += c.r; sum.g += c.g; sum.b += c.b; n++;
+  }
+  return n ? { box, color: sum.multiplyScalar(1 / n) } : null;
+}
+const isLeaf = (h) => h.s > 0.2 && h.h > 0.15 && h.h < 0.5;
+const isBark = (h) => h.h < 0.14 && h.s > 0.15;
+const hexOf = (c, k = 1) => '#' + c.clone().multiplyScalar(k).getHexString();
+function natureDetail(name, g) {
+  const add = [];
+  const tris = g.attributes.position.count / 3;
+  let seed = 0;
+  for (const ch of name) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
+  const r = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const leaf = region(g, isLeaf), bark = region(g, isBark);
+  if (name.startsWith('tree_pine') && bark) {
+    // root flare around the trunk base and a couple of stones
+    const b = bark.box, tw = Math.max(b.max.x - b.min.x, 0.04);
+    add.push(solid(new THREE.CylinderGeometry(tw * 0.5, tw * 0.95, 0.04, 5), hexOf(bark.color, 0.85), (q) => q.translate(0, 0.02, 0)));
+    for (let i = 0; i < 2; i++) {
+      const a = r() * 6.28;
+      add.push(solid(new THREE.OctahedronGeometry(0.025 + r() * 0.015, 0), '#8f8b82', (q) => { q.scale(1, 0.6, 1); q.translate(Math.cos(a) * tw * 1.4, 0.01, Math.sin(a) * tw * 1.4); }));
+    }
+  } else if (/^tree_(default|oak|detailed|fat)/.test(name) && leaf) {
+    // two extra leaf clumps on the crown's flanks, each with a branch stub
+    const b = leaf.box, c = b.getCenter(new THREE.Vector3()), sz = b.getSize(new THREE.Vector3());
+    const rad = Math.min(sz.x, sz.z) * 0.27;
+    for (let i = 0; i < 2; i++) {
+      const a = r() * 6.28 + i * 3.14;
+      const x = Math.cos(a) * sz.x * 0.56, z = Math.sin(a) * sz.z * 0.56, y = b.min.y + sz.y * (0.15 + r() * 0.15);
+      add.push(solid(new THREE.IcosahedronGeometry(rad, 0), hexOf(leaf.color, i ? 1.12 : 0.9), (q) => { q.rotateY(r() * 3); q.scale(1, 0.85, 1); q.translate(c.x + x, y, c.z + z); }));
+      if (bark) {
+        // branch from the trunk, rising into the clump
+        const bc = bark.box.getCenter(new THREE.Vector3());
+        const S = new THREE.Vector3(bc.x, y - sz.y * 0.22, bc.z), E = new THREE.Vector3(c.x + x * 0.8, y, c.z + z * 0.8);
+        const d = E.clone().sub(S), len = d.length();
+        const qq = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), d.normalize());
+        add.push(solid(new THREE.BoxGeometry(len, rad * 0.2, rad * 0.2), hexOf(bark.color), (q) => {
+          q.translate(len / 2, 0, 0); q.applyQuaternion(qq); q.translate(S.x, S.y, S.z);
+        }));
+      }
+    }
+  } else if (name.startsWith('plant_bush') && leaf) {
+    // a few berries / blossoms on the surface
+    const pos = g.attributes.position, col = g.attributes.color, hsl = {}, cc = new THREE.Color();
+    const tint = r() < 0.5 ? '#d8424a' : '#f3eef6';
+    const n = Math.min(6, Math.floor(tris / 4));
+    for (let k = 0, tries = 0; k < n && tries < 200; tries++) {
+      const i = Math.floor(r() * pos.count);
+      cc.setRGB(col.getX(i), col.getY(i), col.getZ(i)); cc.getHSL(hsl, SRGB);
+      if (!isLeaf(hsl) || pos.getY(i) < leaf.box.min.y + 0.3 * (leaf.box.max.y - leaf.box.min.y)) continue;
+      add.push(solid(new THREE.BoxGeometry(0.05, 0.05, 0.05), tint, (q) => { q.rotateY(r() * 2); q.translate(pos.getX(i), pos.getY(i), pos.getZ(i)); }));
+      k++;
+    }
+  } else if (name.startsWith('rock_')) {
+    // a pebble at the foot of the rock
+    g.computeBoundingBox();
+    const b = g.boundingBox, a = r() * 6.28, d = Math.max(b.max.x, b.max.z) * 0.95;
+    add.push(solid(new THREE.DodecahedronGeometry(0.11, 0), '#9b968c', (q) => { q.scale(1.2, 0.6, 1); q.rotateY(a); q.translate(Math.cos(a) * d, b.min.y + 0.03, Math.sin(a) * d); }));
+  }
+  // keep add-ons in order while the model stays within 2× its kit triangle count
+  const keep = [];
+  let extra = 0;
+  for (const q of add) {
+    const t = q.attributes.position.count / 3;
+    if (extra + t > tris) continue;
+    extra += t; keep.push(q);
+  }
+  return keep.length ? mergeGeometries([g, ...keep]) : g;
 }
 
 function vegetationKinds() {
@@ -176,7 +269,10 @@ function kitHouse(rng, roofs) {
   const a = getAsset(name);
   if (!a) return null;
   const key = name + roof;
-  if (!houseCache.has(key)) houseCache.set(key, recolor(a.all, (h) => h.h > 0.3 && h.h < 0.5 && h.s > 0.3, roof));
+  if (!houseCache.has(key)) {
+    const body = recolor(a.all, (h) => h.h > 0.3 && h.h < 0.5 && h.s > 0.3, roof);
+    houseCache.set(key, mergeGeometries([body, houseDetail(name, a.all)]));
+  }
   houseMat ||= new THREE.MeshLambertMaterial({ vertexColors: true });
   const m = new THREE.Mesh(houseCache.get(key), houseMat);
   m.scale.setScalar(rng.float(6.5, 7.5));
@@ -184,6 +280,50 @@ function kitHouse(rng, roofs) {
   const g = new THREE.Group();
   g.add(m);
   return g;
+}
+
+// Blocky extras for a kit house: a chimney on the roof, an AC box and rain barrel against the
+// walls, and a mailbox out front. Positions are found by casting rays at the house itself.
+const houseDetailCache = new Map();
+function houseDetail(name, geo) {
+  if (houseDetailCache.has(name)) return houseDetailCache.get(name);
+  let seed = 7;
+  for (const ch of name) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
+  const r = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+  const ray = new THREE.Raycaster();
+  const hit = (o, d) => { ray.set(o, d); return ray.intersectObject(mesh)[0]?.point || null; };
+  geo.computeBoundingBox();
+  const bb = geo.boundingBox;
+  const add = [];
+  const box = (w, h, d, x, y, z, hex) => add.push(solid(new THREE.BoxGeometry(w, h, d), hex, (q) => q.translate(x, y, z)));
+  // chimney: on the highest roof point among a few candidates
+  let best = null;
+  for (let i = 0; i < 6; i++) {
+    const x = (r() - 0.5) * (bb.max.x - bb.min.x) * 0.6, z = (r() - 0.5) * (bb.max.z - bb.min.z) * 0.5;
+    const p = hit(new THREE.Vector3(x, bb.max.y + 1, z), new THREE.Vector3(0, -1, 0));
+    if (p && p.y < bb.max.y - 0.04 && (!best || p.y > best.y)) best = p;
+  }
+  if (best) {
+    box(0.09, 0.2, 0.09, best.x, best.y + 0.06, best.z, '#a5523f');
+    box(0.11, 0.025, 0.11, best.x, best.y + 0.17, best.z, '#5b5f66');
+  }
+  // AC unit on one side wall, rain barrel at a back corner
+  const sx = r() < 0.5 ? -1 : 1;
+  const w = hit(new THREE.Vector3(sx * (bb.max.x + 1), 0.16, 0), new THREE.Vector3(-sx, 0, 0));
+  if (w) {
+    box(0.06, 0.08, 0.12, w.x + sx * 0.03, 0.16, w.z, '#d9dde2');
+    box(0.005, 0.06, 0.09, w.x + sx * 0.061, 0.16, w.z, '#5b5f66');
+  }
+  const bz = hit(new THREE.Vector3(-sx * 0.3, 0.05, bb.min.z - 1), new THREE.Vector3(0, 0, 1));
+  if (bz) add.push(solid(new THREE.CylinderGeometry(0.045, 0.04, 0.1, 6), '#3f6e8c', (q) => q.translate(-sx * 0.3, 0.05, bz.z - 0.05)));
+  // mailbox on a post by the front
+  const mx = (r() - 0.5) * (bb.max.x - bb.min.x) * 0.8, mz = bb.max.z + 0.12;
+  box(0.02, 0.12, 0.02, mx, 0.06, mz, '#6b4a2f');
+  box(0.05, 0.04, 0.08, mx, 0.13, mz, '#c8402e');
+  const out = mergeGeometries(add);
+  houseDetailCache.set(name, out);
+  return out;
 }
 
 export function buildYardScenery(rng, terrain) {

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { getAsset, recolor } from '../assets.js';
 
 export const CARGO_TYPES = ['box', 'tank', 'hopper', 'container'];
@@ -263,9 +264,9 @@ function kitLoco(hex) {
   const a = getAsset('train-diesel-a');
   const stretch = 1.45;
   const body = hex === PLAYER_COLORS[0] ? a.parts.body : cached('loco:' + hex, () => recolor(a.parts.body, saturated, hex));
-  const v = kitBuild('train-diesel-a', stretch, [{ geo: body }]);
+  const v = kitBuild('train-diesel-a', stretch, [{ geo: body }, { geo: cached('locoDetail', locoDetail) }]);
   // exhaust stack sits on the long hood (front, +x)
-  v.stackPos = new THREE.Vector3(0.55 * stretch * KIT_S, 1.75 * KIT_S, 0);
+  v.stackPos = new THREE.Vector3(0.35 * stretch * KIT_S, 1.75 * KIT_S, 0);
   return v;
 }
 
@@ -290,7 +291,128 @@ function kitWagon(type, hex) {
     const c = cached('cont:' + hex, () => recolor(cont.parts.cargo, saturated, hex));
     pieces.push({ geo: a.parts.body }, { geo: c, sx: 0.92, sy: 0.9, sz: 0.8, y: 0.15 });
   }
+  pieces.push({ geo: cached('detail:' + type + hex, () => wagonDetail(type, hex)) });
   return kitBuild(name, stretch, pieces);
+}
+
+
+// ---------- blocky add-on details (kit units: x across, y up, z along, front = +z) ----------
+// Small flat-shaded boxes (rails, ladders, lamps, hazard stripes...) baked into one
+// vertex-coloured geometry per vehicle, matching the kit's untextured low-poly look.
+const K = {
+  dark: '#3a3e47', frame: '#6e7484', rail: '#d5d8e0', lamp: '#fff3c4', amber: '#ffb020',
+  hazard: '#f2c230', black: '#26282d', glass: '#8fb4d9', wood: '#7a5a3c',
+};
+function detailGeo(boxes) {
+  const parts = boxes.map(([w, h, d, x, y, z, hex]) => {
+    const g = new THREE.BoxGeometry(w, h, d).toNonIndexed();
+    g.deleteAttribute('uv');
+    g.translate(x, y, z);
+    const c = new THREE.Color(hex), n = g.attributes.position.count, col = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) col.set([c.r, c.g, c.b], i * 3);
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    return g;
+  });
+  return mergeGeometries(parts);
+}
+const shade = (hex, k) => '#' + new THREE.Color(hex).multiplyScalar(k).getHexString();
+// end-on ladder (rungs run across x)
+function endLadder(out, x, z, y0, y1, hex = K.rail, step = 0.12) {
+  out.push([0.025, y1 - y0, 0.025, x - 0.07, (y0 + y1) / 2, z, hex], [0.025, y1 - y0, 0.025, x + 0.07, (y0 + y1) / 2, z, hex]);
+  for (let y = y0 + step * 0.6; y < y1; y += step) out.push([0.16, 0.02, 0.025, x, y, z, hex]);
+}
+// brake wheel: a square ring with a cross, on an end face
+function brakeWheel(out, x, y, z, hex = K.dark) {
+  const r = 0.09, t = 0.02;
+  out.push([r * 2, t, t, x, y + r, z, hex], [r * 2, t, t, x, y - r, z, hex], [t, r * 2, t, x + r, y, z, hex], [t, r * 2, t, x - r, y, z, hex]);
+  out.push([r * 2, t * 0.8, t, x, y, z, hex], [t * 0.8, r * 2, t, x, y, z, hex], [0.03, 0.25, 0.03, x, y - 0.17, z - 0.02 * Math.sign(z), hex]);
+}
+// yellow/black chevrons across an end beam
+function hazard(out, z, y, w = 0.84, h = 0.1) {
+  const n = 7, sw = w / n;
+  for (let i = 0; i < n; i++) out.push([sw * 0.98, h, 0.02, -w / 2 + sw * (i + 0.5), y, z, i % 2 ? K.black : K.hazard]);
+}
+// grab irons on the four frame corners
+function cornerGrabs(out, len, hw, y) {
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    out.push([0.02, 0.18, 0.02, sx * (hw + 0.01), y, sz * (len - 0.05), K.rail]);
+    out.push([0.02, 0.02, 0.1, sx * (hw + 0.01), y + 0.09, sz * (len - 0.1), K.rail]);
+  }
+}
+
+function locoDetail() {
+  const b = [];
+  // roof: exhaust stack, twin horns, amber beacon, a radiator fan box
+  b.push([0.16, 0.1, 0.16, 0, 1.6, 0.35, K.dark], [0.12, 0.05, 0.12, 0, 1.67, 0.35, K.black]);
+  b.push([0.05, 0.05, 0.14, -0.1, 1.62, 0.25, K.dark], [0.05, 0.05, 0.14, 0.1, 1.62, 0.25, K.dark]);
+  b.push([0.08, 0.07, 0.08, 0, 1.63, 0.05, K.amber]);
+  b.push([0.34, 0.04, 0.3, 0, 1.6, -0.15, K.dark]);
+  for (let i = -1; i <= 1; i++) b.push([0.3, 0.02, 0.03, 0, 1.63, -0.15 + i * 0.09, K.black]);
+  // handrails along the top of the orange body, with stanchions
+  for (const sx of [-1, 1]) {
+    b.push([0.025, 0.025, 1.9, sx * 0.565, 1.22, 0, K.rail]);
+    for (const z of [-0.9, -0.45, 0, 0.45, 0.9]) b.push([0.025, 0.17, 0.025, sx * 0.565, 1.13, z, K.rail]);
+  }
+  // end beams: hazard stripes, marker lamps, number board, cab-side mirrors
+  for (const sz of [-1, 1]) {
+    hazard(b, sz * 1.215, 0.36, 0.84, 0.09);
+    for (const sx of [-1, 1]) b.push([0.07, 0.07, 0.03, sx * 0.42, 0.97, sz * 1.16, sz > 0 ? K.lamp : '#e0402e']);
+    // steps under the four corners
+    for (const sx of [-1, 1]) {
+      b.push([0.2, 0.025, 0.12, sx * 0.47, 0.2, sz * 1.08, K.dark], [0.2, 0.025, 0.12, sx * 0.47, 0.32, sz * 1.08, K.dark]);
+      b.push([0.02, 0.2, 0.02, sx * 0.575, 0.27, sz * 1.03, K.dark]);
+    }
+  }
+  return detailGeo(b);
+}
+
+function wagonDetail(type, hex) {
+  const b = [];
+  const paint = shade(hex, 0.7);
+  cornerGrabs(b, 1.35, 0.5, 0.5);
+  brakeWheel(b, 0.3, 0.75, -1.36);
+  // air hoses under the buffers
+  for (const sz of [-1, 1]) b.push([0.04, 0.12, 0.04, 0.15, 0.24, sz * 1.33, K.black]);
+  if (type === 'tank') {
+    // manway with hatch, a walkway on top and a ladder up the side
+    b.push([0.24, 0.1, 0.24, 0, 1.7, 0, K.frame], [0.28, 0.03, 0.28, 0, 1.76, 0, K.dark]);
+    b.push([0.18, 0.025, 1.1, 0, 1.675, 0, K.wood]);
+    for (const z of [-0.5, 0.5]) for (const sx of [-1, 1]) b.push([0.02, 0.2, 0.02, sx * 0.1, 1.78, z, K.rail]);
+    for (const sx of [-1, 1]) b.push([0.02, 0.02, 1.02, sx * 0.1, 1.88, 0, K.rail]);
+    for (const sx of [-1, 1]) {
+      b.push([0.025, 1.1, 0.025, sx * 0.71, 1.02, 0.15 - 0.07, K.rail], [0.025, 1.1, 0.025, sx * 0.71, 1.02, 0.15 + 0.07, K.rail]);
+      for (let y = 0.56; y < 1.55; y += 0.13) b.push([0.02, 0.02, 0.16, sx * 0.71, y, 0.15, K.rail]);
+    }
+    // drain valve under the tank and placard plates on the barrel
+    b.push([0.12, 0.1, 0.12, 0, 0.42, 0, K.dark]);
+    for (const sx of [-1, 1]) b.push([0.02, 0.16, 0.16, sx * 0.7, 1.06, -0.3, '#f4f4f0']);
+  } else if (type === 'hopper') {
+    // vertical ribs in a darker shade of the paint, end ladders
+    for (const sx of [-1, 1]) for (const z of [-0.9, -0.45, 0, 0.45, 0.9]) b.push([0.05, 0.7, 0.05, sx * 0.625, 0.92, z, paint]);
+    for (const sx of [-1, 1]) b.push([0.05, 0.05, 2.4, sx * 0.625, 1.28, 0, paint]);
+    endLadder(b, -0.3, 1.37, 0.45, 1.28);
+    // discharge chutes under the body
+    for (const z of [-0.5, 0.5]) b.push([0.3, 0.1, 0.22, 0, 0.36, z, K.dark]);
+  } else if (type === 'box') {
+    // roof walkway, door rails and handle, end ladder
+    const top = 1.359 * 1.22 - 0.1;
+    b.push([0.18, 0.03, 2.5, 0, top + 0.015, 0, K.wood]);
+    for (let z = -1.1; z <= 1.11; z += 0.44) b.push([1.04, 0.025, 0.04, 0, top + 0.005, z, paint]);
+    for (const sx of [-1, 1]) {
+      b.push([0.03, 0.03, 1.2, sx * 0.515, 0.58, 0, K.dark], [0.03, 0.03, 1.2, sx * 0.515, top - 0.06, 0, K.dark]);
+      b.push([0.02, 0.4, 0.04, sx * 0.53, 1.05, 0.28, K.rail]);
+      b.push([0.02, 0.06, 0.12, sx * 0.53, 0.85, -0.25, '#f4f4f0']);
+    }
+    endLadder(b, -0.3, 1.34, 0.5, top - 0.05);
+  } else {
+    // container: corner castings, locking bars on the doors, twist-lock posts on the deck
+    const hx = 0.46, y0 = 0.459 * 0.9 + 0.15, y1 = 1.359 * 0.9 + 0.15, z0 = -1.25 * 0.8, z1 = 1.325 * 0.8;
+    for (const x of [-hx, hx]) for (const y of [y0 + 0.03, y1 - 0.03]) for (const z of [z0 + 0.03, z1 - 0.03]) b.push([0.07, 0.07, 0.07, x, y, z, K.dark]);
+    for (const x of [-0.3, -0.1, 0.1, 0.3]) b.push([0.025, y1 - y0 - 0.1, 0.025, x, (y0 + y1) / 2, z1 + 0.015, K.rail]);
+    for (const x of [-0.3, -0.1, 0.1, 0.3]) b.push([0.05, 0.04, 0.03, x, (y0 + y1) / 2, z1 + 0.025, K.dark]);
+    for (const sx of [-1, 1]) b.push([0.02, 0.1, 0.18, sx * 0.47, y1 - 0.2, 0.3, '#f4f4f0']);
+  }
+  return detailGeo(b);
 }
 
 // Length of one wagon on the track (all cargo types share it).
