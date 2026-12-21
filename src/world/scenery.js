@@ -1,97 +1,29 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { getAsset, grade, recolor } from '../assets.js';
+import { NATURE } from '../kit/nature.js';
+import { HOUSE_COUNT, houseGeo } from '../kit/town.js';
 
-function colored(geo, hex) {
-  const g = geo.index ? geo.toNonIndexed() : geo;
-  const c = new THREE.Color(hex);
-  const arr = new Float32Array(g.attributes.position.count * 3);
-  for (let i = 0; i < arr.length; i += 3) { arr[i] = c.r; arr[i + 1] = c.g; arr[i + 2] = c.b; }
-  g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-  g.deleteAttribute('uv');
-  return g;
-}
-
-function pineGeo() {
-  const parts = [];
-  const trunk = new THREE.CylinderGeometry(0.25, 0.35, 2.2, 5); trunk.translate(0, 1.1, 0);
-  parts.push(colored(trunk, '#6b4a2f'));
-  const c1 = new THREE.ConeGeometry(2.3, 3.6, 6); c1.translate(0, 3.6, 0);
-  const c2 = new THREE.ConeGeometry(1.8, 3.0, 6); c2.translate(0, 5.3, 0);
-  const c3 = new THREE.ConeGeometry(1.2, 2.4, 6); c3.translate(0, 6.8, 0);
-  parts.push(colored(c1, '#2f7a43'), colored(c2, '#358a4b'), colored(c3, '#3e9a54'));
-  return mergeGeometries(parts);
-}
-function roundTreeGeo() {
-  const parts = [];
-  const trunk = new THREE.CylinderGeometry(0.25, 0.35, 2.6, 5); trunk.translate(0, 1.3, 0);
-  parts.push(colored(trunk, '#7a5434'));
-  const a = new THREE.IcosahedronGeometry(2.2, 0); a.translate(0, 4.0, 0);
-  const b = new THREE.IcosahedronGeometry(1.5, 0); b.translate(0.9, 5.0, 0.4);
-  parts.push(colored(a, '#6aac3c'), colored(b, '#7cbf47'));
-  return mergeGeometries(parts);
-}
-function rockGeo() {
-  const g = new THREE.DodecahedronGeometry(1.2, 0);
-  g.scale(1.3, 0.75, 1);
-  return colored(g, '#9b968c');
-}
-function bushGeo() {
-  const g = new THREE.IcosahedronGeometry(0.9, 0); g.scale(1.2, 0.8, 1.2); g.translate(0, 0.5, 0);
-  return colored(g, '#5d9e3b');
-}
-
-// ---------- Kenney Nature Kit (CC0) ----------
-// The kit's minty palette is graded towards the game's greens so it sits well on the terrain.
-const SRGB = THREE.SRGBColorSpace;
-const _h = {};
-function leafGrade(hueShift = 0, light = 1) {
-  return (c) => {
-    c.getHSL(_h, SRGB);
-    if (_h.h > 0.36 && _h.h < 0.56 && _h.s > 0.25) {
-      // teal leaves -> grass/pine green
-      const t = (_h.h - 0.36) / 0.2;
-      c.setHSL(0.27 + hueShift + t * 0.05, Math.min(1, _h.s * 0.9), _h.l * 0.78 * light, SRGB);
-    } else if (_h.h < 0.12 && _h.s > 0.3) {
-      // bark / dirt: a touch darker and less orange
-      c.setHSL(_h.h * 0.9 + 0.01, _h.s * 0.7, _h.l * 0.72, SRGB);
-    }
-  };
-}
-function rockGrade(c) {
-  c.getHSL(_h, SRGB);
-  if (_h.h < 0.15 && _h.s > 0.2) c.setHSL(0.09, 0.08, 0.5 + (_h.l - 0.6) * 0.8, SRGB);
-  else leafGrade()(c);
-}
-// Kit geometry normalised so that its height (or width, for flat things) is 1.
-function kitGeo(name, fn, byWidth = false) {
-  const a = getAsset(name);
-  if (!a) return null;
-  const g = grade(a.all, fn);
-  const sz = a.box.getSize(new THREE.Vector3());
+// Model geometry normalised so that its height (or width, for flat things) is 1.
+function unit(geo, byWidth = false) {
+  geo.computeBoundingBox();
+  const sz = geo.boundingBox.getSize(new THREE.Vector3());
   const k = 1 / (byWidth ? Math.max(sz.x, sz.z) : sz.y);
-  g.scale(k, k, k);
-  return g;
+  return geo.scale(k, k, k);
 }
 
 function vegetationKinds() {
-  const pine = (n) => kitGeo(n, leafGrade(0.04, 0.85));
-  const leafy = (n) => kitGeo(n, leafGrade(0));
-  const kit = [
-    { names: ['tree_pineTallA', 'tree_pineTallB', 'tree_pineDefaultA', 'tree_pineRoundC'], make: pine, n: 2600, h: [7.5, 13], test: (h, sl, f) => h > 6 && h < 48 && sl < 0.65 && f > 0.05 },
-    { names: ['tree_default', 'tree_oak', 'tree_detailed', 'tree_fat'], make: leafy, n: 1700, h: [5.5, 9], test: (h, sl, f) => h > 2.2 && h < 26 && sl < 0.5 && f > -0.15 },
-    { names: ['tree_palmTall'], make: leafy, n: 160, h: [6.5, 9.5], test: (h, sl) => h > 0.5 && h < 2.6 && sl < 0.35 },
-    { names: ['plant_bushLarge', 'plant_bush', 'plant_bushDetailed'], make: (n) => kitGeo(n, leafGrade(0.01), true), n: 1300, h: [2.2, 4.2], test: (h, sl) => h > 1.8 && h < 30 && sl < 0.6 },
-    { names: ['flower_yellowA', 'flower_redA', 'grass_large'], make: (n) => kitGeo(n, leafGrade(0.01)), n: 900, h: [0.7, 1.3], test: (h, sl, f) => h > 1.5 && h < 14 && sl < 0.3 && f < 0.1, noShadow: true },
-    { names: ['rock_largeA', 'rock_largeC', 'rock_largeE'], make: (n) => kitGeo(n, rockGrade, true), n: 520, h: [2, 7], test: (h, sl) => h > 0.3 && sl < 1.4, noShadow: true },
-    { names: ['rock_tallA'], make: (n) => kitGeo(n, rockGrade), n: 140, h: [2, 6], test: (h, sl) => h > 8 && h < 60 && sl > 0.3 && sl < 1.2, noShadow: true },
-    { names: ['stump_round', 'log'], make: (n) => kitGeo(n, leafGrade(), true), n: 160, h: [0.9, 2.2], test: (h, sl, f) => h > 4 && h < 40 && sl < 0.5 && f > 0.1, noShadow: true },
+  const sets = [
+    { geos: NATURE.conifers(), n: 2600, h: [7.5, 13], test: (h, sl, f) => h > 6 && h < 48 && sl < 0.65 && f > 0.05 },
+    { geos: NATURE.broadleaf(), n: 1700, h: [5.5, 9], test: (h, sl, f) => h > 2.2 && h < 26 && sl < 0.5 && f > -0.15 },
+    { geos: NATURE.palms(), n: 160, h: [6.5, 9.5], test: (h, sl) => h > 0.5 && h < 2.6 && sl < 0.35 },
+    { geos: NATURE.bushes(), byWidth: true, n: 1300, h: [2.2, 4.2], test: (h, sl) => h > 1.8 && h < 30 && sl < 0.6 },
+    { geos: NATURE.clutter(), small: true, n: 900, h: [0.7, 1.3], test: (h, sl, f) => h > 1.5 && h < 14 && sl < 0.3 && f < 0.1, noShadow: true },
+    { geos: NATURE.boulders(), small: true, byWidth: true, n: 520, h: [2, 7], test: (h, sl) => h > 0.3 && sl < 1.4, noShadow: true },
+    { geos: NATURE.crags(), n: 140, h: [2, 6], test: (h, sl) => h > 8 && h < 60 && sl > 0.3 && sl < 1.2, noShadow: true },
+    { geos: NATURE.wood(), small: true, byWidth: true, n: 160, h: [0.9, 2.2], test: (h, sl, f) => h > 4 && h < 40 && sl < 0.5 && f > 0.1, noShadow: true },
   ];
   const kinds = [];
-  for (const k of kit) {
-    const geos = k.names.map(k.make).filter(Boolean);
-    if (!geos.length) return null; // kit missing -> procedural fallback
-    for (const geo of geos) kinds.push({ geo, n: Math.round(k.n / geos.length), test: k.test, scale: k.h, uniform: true, noShadow: k.noShadow });
+  for (const k of sets) {
+    for (const geo of k.geos) kinds.push({ geo: unit(geo, k.byWidth), n: Math.round(k.n / k.geos.length), test: k.test, scale: k.h, noShadow: k.noShadow, small: k.small });
   }
   return kinds;
 }
@@ -99,12 +31,7 @@ function vegetationKinds() {
 export function buildVegetation(rng, terrain) {
   const group = new THREE.Group();
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
-  const kinds = vegetationKinds() || [
-    { geo: pineGeo(), n: 2600, test: (h, sl, f) => h > 6 && h < 48 && sl < 0.65 && f > 0.05, scale: [0.8, 1.5] },
-    { geo: roundTreeGeo(), n: 1800, test: (h, sl, f) => h > 2.2 && h < 26 && sl < 0.5 && f > -0.15, scale: [0.8, 1.35] },
-    { geo: bushGeo(), n: 1200, test: (h, sl) => h > 1.8 && h < 30 && sl < 0.6, scale: [0.7, 1.6] },
-    { geo: rockGeo(), n: 700, test: (h, sl) => h > 0.3 && sl < 1.4, scale: [0.5, 2.4], noShadow: true },
-  ];
+  const kinds = vegetationKinds();
   const forest = rng.noise2D();
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3();
   const tint = new THREE.Color();
@@ -119,7 +46,7 @@ export function buildVegetation(rng, terrain) {
       const f = forest(x / 220, z / 220) + forest(x / 60, z / 60) * 0.3;
       if (!k.test(h, sl, f)) continue;
       if (Math.abs(x) < YX + 25 && z > -40 && z < 45) continue;
-      const nt = terrain.nearTrack(x, z, k.geo === kinds[3].geo ? 9 : 14);
+      const nt = terrain.nearTrack(x, z, k.small ? 9 : 14);
       if (nt && nt.item.flag !== 1) continue; // allow trees above tunnels
       const sc = rng.float(k.scale[0], k.scale[1]);
       p.set(x, h - 0.25, z);
@@ -166,20 +93,16 @@ function house(w, d, h, wall, roof) {
   return g;
 }
 
-// Kenney City Kit Suburban (CC0) houses, with the roofs repainted for variety.
-const HOUSES = ['building-type-a', 'building-type-b', 'building-type-c', 'building-type-d', 'building-type-e',
-  'building-type-f', 'building-type-g', 'building-type-h', 'building-type-k'];
+// Village houses, each variant in a few roof colours.
 const houseCache = new Map();
 let houseMat = null;
-function kitHouse(rng, roofs) {
-  const name = rng.pick(HOUSES), roof = rng.pick(roofs);
-  const a = getAsset(name);
-  if (!a) return null;
-  const key = name + roof;
-  if (!houseCache.has(key)) houseCache.set(key, recolor(a.all, (h) => h.h > 0.3 && h.h < 0.5 && h.s > 0.3, roof));
-  houseMat ||= new THREE.MeshLambertMaterial({ vertexColors: true });
+function villageHouse(rng, roofs) {
+  const i = rng.int(0, HOUSE_COUNT - 1), roof = rng.pick(roofs);
+  const key = i + roof;
+  if (!houseCache.has(key)) houseCache.set(key, houseGeo(i, roof));
+  houseMat ||= new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
   const m = new THREE.Mesh(houseCache.get(key), houseMat);
-  m.scale.setScalar(rng.float(6.5, 7.5));
+  m.scale.setScalar(rng.float(0.92, 1.08));
   m.castShadow = true; m.receiveShadow = true;
   const g = new THREE.Group();
   g.add(m);
@@ -213,14 +136,13 @@ export function buildYardScenery(rng, terrain) {
   group.add(wh);
   // a little village
   const roofs = ['#b0483a', '#5a6670', '#8b5a3c', '#3f6e8c'];
-  const walls = ['#f2e6cf', '#e8d2b0', '#dbe3e8', '#f5f0e6'];
   const vx = rng.chance(0.5) ? -1 : 1;
   for (let i = 0; i < 14; i++) {
     const hx = vx * rng.float(70, 170), hz = rng.float(48, 110);
     const h = terrain.height(hx, hz);
     if (h < 2 || terrain.slope(hx, hz) > 0.35) continue;
     if (terrain.nearTrack(hx, hz, 14)) continue;
-    const b = kitHouse(rng, roofs) || house(rng.float(6, 10), rng.float(5, 7), rng.float(3.5, 5), rng.pick(walls), rng.pick(roofs));
+    const b = villageHouse(rng, roofs);
     b.position.set(hx, h - 0.2, hz);
     b.rotation.y = rng.float(-0.4, 0.4) + (rng.chance(0.5) ? Math.PI / 2 : 0);
     group.add(b);

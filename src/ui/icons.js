@@ -34,7 +34,7 @@ export function locoIcon() {
   g.fillStyle = '#2f3134'; g.fillRect(6, 36, 76, 5);
   g.fillStyle = '#1b1b1b';
   for (const x of [16, 28, 60, 72]) { g.beginPath(); g.arc(x, 43, 5, 0, Math.PI * 2); g.fill(); }
-  // matches the Kenney diesel: orange body, grey cab roof
+  // matches the shunter: orange body, grey cab roof
   g.fillStyle = '#f2a33a';
   round(g, 8, 18, 72, 18, 3); g.fill();
   g.fillStyle = '#6c7079';

@@ -7,7 +7,6 @@ import { buildVegetation, buildYardScenery, buildClouds, buildWater, buildSky } 
 import { TrainSystem } from './vehicles/train.js';
 import { CARGO_TYPES, CARGO_COLORS, CARGO_NAMES, PLAYER_COLORS, wagonLength } from './vehicles/models.js';
 import { Audio } from './audio.js';
-import { loadAssets } from './assets.js';
 import { cargoIcon, locoIcon, ICONS, drawSwitchIcon } from './ui/icons.js';
 import { Haptics, ImpactStyle, NotificationType } from '@capacitor/haptics';
 import { addLineFeatures } from './track/layout.js';
@@ -1178,7 +1177,8 @@ try {
 
 // boot: build a world behind the menu
 const params = new URLSearchParams(location.search);
-const assetsReady = loadAssets().catch((e) => console.warn('[assets]', e));
+// Models are built in code (src/kit), so nothing needs loading before the first world.
+const assetsReady = Promise.resolve();
 assetsReady.then(() => {
   if (params.get('seed')) buildGame(quickConfig(difficulty, Number(params.get('seed'))));
   else buildGame(params.get('level') ? levelConfig(Number(params.get('level'))) : levelConfig(progress.unlocked()));
